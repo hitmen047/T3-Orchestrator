@@ -23,6 +23,7 @@ import {
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useAgentModels } from '@/api/settings';
+import { ClassicExecutorPicker } from '@/components/ClassicExecutorPicker';
 import { Field } from '@/components/fields';
 import { providerLabel } from '@/components/ModelSelect';
 import { Button } from '@/components/ui/button';
@@ -49,7 +50,7 @@ function hint(source: SettingSource, effective: string) {
 }
 
 /** Keep removed accounts and unsupported levels visible until the user replaces or resets them. */
-function Choice({ label, value, onChange, options, inherited, effective, source, disabled }: {
+function Choice({ label, value, onChange, options, inherited, effective, source, disabled, unknownLabel = 'unavailable' }: {
   label: string;
   value: string | null | undefined;
   onChange: (value: string | null) => void;
@@ -58,11 +59,12 @@ function Choice({ label, value, onChange, options, inherited, effective, source,
   effective: string;
   source: SettingSource;
   disabled?: boolean;
+  unknownLabel?: string;
 }) {
   const id = useId();
   const all = [{ value: INHERIT, label: inherited }, ...options];
   if (value && !all.some((o) => o.value === value)) {
-    all.push({ value, label: value === PROVIDER_DEFAULT ? inherited : `${value} · unavailable`, disabled: true });
+    all.push({ value, label: value === PROVIDER_DEFAULT ? inherited : `${value} · ${unknownLabel}`, disabled: true });
   }
   return (
     <Field label={label} htmlFor={id} hint={hint(source, effective)} className="min-w-0 gap-1">
@@ -106,11 +108,13 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   const defaultProvider = { value: PROVIDER_DEFAULT, label: noProvider };
   const options = (option: SelectOption<string>) => task || shared ? [option] : [];
   const title = agent.role === 'task' ? 'Executor' : agent.role === 'review' ? 'Reviewer' : 'Subagent';
+  const unknownLabel = agent.legacy ? 'saved' : !catalog ? 'unverified' : 'unavailable';
   return (
     <div role="group" aria-label={title} className="grid min-w-0 gap-2 @min-[28rem]:grid-cols-3">
       <Choice
         label="Provider / account"
         value={raw[provider]}
+        unknownLabel={unknownLabel}
         onChange={(v) => onChange({ [provider]: v })}
         disabled={disabled}
         inherited={task || shared ? inherited : noProvider}
@@ -128,6 +132,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
       <Choice
         label="Model"
         value={raw[model]}
+        unknownLabel={unknownLabel}
         onChange={(v) => onChange({ [model]: v })}
         disabled={disabled}
         inherited={task || shared ? inherited : providerDefault.label}
@@ -145,6 +150,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
       <Choice
         label="Reasoning effort"
         value={raw[effort]}
+        unknownLabel={unknownLabel}
         onChange={(v) => onChange({ [effort]: v })}
         disabled={disabled}
         inherited={task ? inherited : providerDefault.label}
@@ -269,20 +275,27 @@ export function agentPatch(base: AgentSettings | null | undefined, draft: AgentS
 }
 
 /** Shared by board defaults, New task and the drawer. Every edit remains local until its form saves. */
-export function AgentSettingsFields({ board, task, onChange, disabled }: {
+export function AgentSettingsFields({ board, task, onChange, disabled, classic = false, onClassicChange }: {
   board: BoardSettings;
   task?: Task;
   onChange: Edit;
   disabled?: boolean;
+  classic?: boolean;
+  onClassicChange?: (enabled: boolean) => void;
 }) {
   const [search, setSearch] = useState('');
   const [term, setTerm] = useState('');
   const raw: AgentSettings = task ? taskAgentChoices(task) : board.agentSettings ?? {};
-  const executor = resolveAgentSettings(board, task ?? null, 'task');
+  const executor = resolveAgentSettings(board, classic ? {
+    providerOverride: raw.executorProvider, modelOverride: raw.executorModel,
+  } : task ?? null, 'task');
+  const showClassic = onClassicChange && task && (classic ||
+    (!task.threadId && executor.legacy && resolveAgentSettings(board, null, 'task').legacy));
   const reviewer = resolveAgentSettings(board, task ?? null, 'review');
   const subs = resolveSubagents(board, task ?? null);
   const { query, refresh, models } = useAgentModels([executor.model, reviewer.model, subs.model, search]);
-  const catalog = query.data;
+  const unavailable = query.isError || (refresh.isError && refresh.submittedAt >= query.dataUpdatedAt);
+  const catalog = unavailable ? undefined : query.data;
   const searching = query.isFetching || refresh.isPending;
   const canSearch = !searching && (!term.trim() || CatalogId.safeParse(term.trim()).success);
   const previous = task?.runs?.findLast((r) =>
@@ -292,7 +305,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const configure = changes.length > 0;
   const keep = !!task?.threadId && !configure;
   const next = checkAgent(executor, catalog, keep ? 'instruction' : configure ? 'configure' : 'start');
-  const nextError = next.error ?? continuationIssue(executor, changes);
+  const nextError = classic || (executor.legacy && !configure) ? null : next.error ?? continuationIssue(executor, changes);
   const retry = task?.stage === 'failed' && task.threadId ? checkAgent(executor, catalog, 'start') : null;
   const disabledReview = !board.aiReview || !!raw.skipAiReview;
   const trivial = task?.complexity === 'trivial' && board.skipReviewForTrivial;
@@ -310,8 +323,11 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           Refresh T3 models
         </Button>
       </div>
-      {(query.isError || refresh.isError) && (
-        <p role="alert" className="text-xs text-warning">Could not refresh the local T3 MCP catalog. Saved selections are kept. Reconnect and refresh before starting.</p>
+      {unavailable && (
+        <p role="alert" className="text-xs text-warning">
+          The T3 MCP catalog is unavailable. Saved selections are kept. Reconnect and refresh to use advanced options.
+          {executor.legacy && !configure && ' Classic selections still use the original launcher.'}
+        </p>
       )}
       {(search || catalog?.providers.some((p) => p.omittedModels)) && (
         <div className="grid min-w-0 gap-1">
@@ -332,12 +348,23 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           </div>
         </div>
       )}
-      <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={retry ? 'either' : !!task?.threadId} onChange={onChange} />
+      {classic ? (
+        <ClassicExecutorPicker board={board} raw={raw} onChange={onChange} />
+      ) : (
+        <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={retry ? 'either' : !!task?.threadId} onChange={onChange} />
+      )}
+      {showClassic && (
+        <Button size="xs" variant="link" className="justify-self-start px-0" onClick={() => onClassicChange(!classic)}>
+          {classic ? 'Use agent settings' : 'Use classic picker for first turn'}
+        </Button>
+      )}
       <p className="text-xs text-muted-foreground">
         {keep ? 'Send keeps the current T3 thread settings, including manual choices.'
           : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. If the account, model or other options conflict, check the thread in T3 first.`
           : 'Start and Auto-run use the saved selection on the first turn.'}
         {task?.stage === 'failed' && ' Retry fresh starts a new thread using the saved selection.'}
+        {executor.legacy && !keep && !configure && !classic && !!executor.provider !== !!executor.model &&
+          ' Orchestra resolves the missing part of this classic selection at launch.'}
         {next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}
       </p>
       <details className="group min-w-0 border-t border-border pt-2">
@@ -345,7 +372,8 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           <ChevronDown className="size-3.5 -rotate-90 group-open:rotate-0" />
           Advanced
           <span className="min-w-0 font-normal text-muted-foreground [overflow-wrap:anywhere]">
-            Subagents · {MODES[subs.mode]} / AI review · {disabledReview ? 'Off' : trivial ? 'Skipped for trivial' : review.model ?? 'Project default'}
+            Subagents · {MODES[subs.mode]} / AI review · {disabledReview ? 'Off' : trivial ? 'Skipped for trivial'
+              : reviewer.model ?? (reviewer.provider ? 'Provider default' : 'Project default')}
           </span>
         </summary>
         <div className="mt-3 grid min-w-0 gap-3">
@@ -378,7 +406,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           {nextError && <p>{retry ? 'Resume' : 'Executor'} · {nextError}</p>}
           {retry?.error && <p>Retry fresh · {retry.error}</p>}
           {subError && <p>Subagents · {subError}</p>}
-          {!disabledReview && review.error && <p>AI review · {review.error}</p>}
+          {!disabledReview && !reviewer.legacy && review.error && <p>AI review · {review.error}</p>}
           {inactiveSubError && (
             <div>
               <p>Inactive subagent preferences · {inactiveSubError} Choose Agent instruction to edit them.</p>

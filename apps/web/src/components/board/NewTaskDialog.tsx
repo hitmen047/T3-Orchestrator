@@ -17,6 +17,7 @@ import { errorMessage } from '@/api/client';
 import { useMilestones } from '@/api/milestones';
 import { useCreateTask } from '@/api/tasks';
 import { AgentSettingsFields } from '@/components/AgentSettingsFields';
+import { taskAgentPatch } from '@/components/ClassicExecutorPicker';
 import { DepsPicker } from '@/components/DepsPicker';
 import { Field } from '@/components/fields';
 import { Button } from '@/components/ui/button';
@@ -58,6 +59,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
   const [priority, setPriority] = useState<Priority>('medium');
   const [touches, setTouches] = useState('');
   const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
+  const [classic, setClassic] = useState(false);
   const milestones = useMilestones(board.id).data ?? [];
   const [milestoneId, setMilestoneId] = useState('none');
 
@@ -81,7 +83,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         touches: splitList(touches),
         providerOverride: null,
         modelOverride: null,
-        agentSettings,
+        ...taskAgentPatch(agentSettings, classic),
         skipAiReview: false,
         milestoneId: milestones.some((m) => m.id === milestoneId) ? milestoneId : null,
       },
@@ -174,6 +176,8 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         <AgentSettingsFields
           board={board}
           task={{ complexity, agentSettings, providerOverride: null, modelOverride: null, skipAiReview: false }}
+          classic={classic}
+          onClassicChange={setClassic}
           onChange={(change) => setAgentSettings((prev) => mergeAgentSettings(prev, change))}
           disabled={create.isPending}
         />

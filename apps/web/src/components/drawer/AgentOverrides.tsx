@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { usePatchTask } from '@/api/tasks';
 import { AgentSettingsFields, agentPatch, taskAgentChoices } from '@/components/AgentSettingsFields';
+import { taskAgentPatch } from '@/components/ClassicExecutorPicker';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
 import { LastAgentRuns } from './AgentRunDetails';
@@ -10,16 +11,20 @@ import { LastAgentRuns } from './AgentRunDetails';
 /** Keep a sparse draft in the drawer across tab changes and updates to the task. */
 export function useAgentOverrides(task?: TaskView) {
   const [draft, setDraft] = useState<AgentSettings>({});
+  const [classic, setClassic] = useState(false);
   const mutation = usePatchTask();
   const confirm = useConfirm();
   const base = task && taskAgentChoices(task);
   const changes = agentPatch(base, draft);
   const dirty = Object.keys(changes).length > 0;
   const pending = mutation.isPending;
-  const discard = () => setDraft({});
+  const discard = () => {
+    setClassic(false);
+    setDraft({});
+  };
   const save = () => {
     if (!task || pending || !dirty) return;
-    mutation.mutate({ task, patch: { agentSettings: changes } }, {
+    mutation.mutate({ task, patch: taskAgentPatch(changes, classic) }, {
       onSuccess: () => {
         discard();
         toast.success(`Saved agent settings for #${task.number}`);
@@ -38,6 +43,8 @@ export function useAgentOverrides(task?: TaskView) {
   };
   return {
     changes,
+    classic,
+    setClassic,
     locked: dirty || pending,
     pending,
     edit: (patch: AgentSettings) => setDraft((prev) => agentPatch(base, { ...prev, ...patch })),
@@ -88,7 +95,8 @@ export function AgentOverrides({ task, board, edits }: {
           : task.stage === 'failed' ? 'Save before Resume, Send or Retry fresh.'
           : 'Save before Start or moving the task to Ready.'}
       </p>
-      <AgentSettingsFields board={board} task={edited} onChange={edits.edit} disabled={edits.pending || ended} />
+      <AgentSettingsFields board={board} task={edited} onChange={edits.edit} disabled={edits.pending || ended}
+        classic={edits.classic} onClassicChange={edits.setClassic} />
       {'runs' in task && <LastAgentRuns runs={task.runs} />}
     </div>
   );
