@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { api, errorMessage } from './client';
@@ -18,18 +18,27 @@ export function useSettingsInfo() {
 
 /** Providers enabled in T3 Code and their models (the server caches it for a minute too). */
 export function useT3Models() {
-  return useQuery({ queryKey: keys.t3Models, queryFn: () => api.t3Models(), staleTime: 60_000, retry: false });
+  return useQuery({ queryKey: keys.t3Models, queryFn: api.t3Models, staleTime: 60_000, retry: false });
 }
 
-/** Re-check local CLI flags as well as the accounts and models offered by T3. */
-export function useRefreshT3Models() {
+/** T3 can omit less frequently used models. Include selections and explicit searches in the cache key. */
+export function useAgentModels(ids: (string | null)[]) {
+  const models = [...new Set(ids.filter((id): id is string => !!id))].sort();
+  const query = useQuery({
+    queryKey: [...keys.t3AgentModels, models], queryFn: () => api.t3AgentModels(models),
+    placeholderData: keepPreviousData, staleTime: 60_000, retry: false,
+  });
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.t3Models(true),
-    onMutate: () => qc.cancelQueries({ queryKey: keys.t3Models }),
-    onSuccess: (catalog) => qc.setQueryData(keys.t3Models, catalog),
+  const refresh = useMutation({
+    mutationFn: (ids: string[]) => api.t3AgentModels(ids, true),
+    onMutate: (ids) => qc.cancelQueries({ queryKey: [...keys.t3AgentModels, ids], exact: true }),
+    onSuccess: (catalog, ids) => {
+      void qc.invalidateQueries({ queryKey: keys.t3AgentModels, refetchType: 'none' });
+      qc.setQueryData([...keys.t3AgentModels, ids], catalog);
+    },
     onError: (err) => toast.error('Could not refresh T3 models', { description: errorMessage(err) }),
   });
+  return { query, refresh, models };
 }
 
 function mergeSettings(old: AppSettings, patch: PatchSettings): AppSettings {
@@ -71,6 +80,7 @@ export function useTestConnection() {
     onSuccess: (health: HealthView) => {
       qc.setQueryData(keys.health, health);
       void qc.invalidateQueries({ queryKey: keys.t3Models });
+      void qc.invalidateQueries({ queryKey: keys.t3AgentModels });
       if (health.cliFound && health.serverReachable) {
         toast.success('Connected to T3 Code', { description: health.version ? `Version ${health.version}` : undefined });
       } else {

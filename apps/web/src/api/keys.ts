@@ -5,6 +5,7 @@ export const keys = {
   settings: ['settings'] as const,
   settingsInfo: ['settings', 'info'] as const,
   t3Models: ['t3-models'] as const,
+  t3AgentModels: ['t3-agent-models'] as const,
   t3Projects: ['t3-projects'] as const,
   githubAccount: ['github-account'] as const,
   boards: ['boards'] as const,

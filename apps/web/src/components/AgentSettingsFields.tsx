@@ -1,5 +1,6 @@
 import {
   MAX_SUBAGENT_ROLES,
+  CatalogId,
   MAX_SUBAGENTS,
   PROVIDER_DEFAULT,
   affectsThreadSelection,
@@ -20,8 +21,8 @@ import {
   type TaskView,
 } from '@t3-orchestra/shared';
 import { ChevronDown, RefreshCw } from 'lucide-react';
-import { useId } from 'react';
-import { useRefreshT3Models, useT3Models } from '@/api/settings';
+import { useId, useState } from 'react';
+import { useAgentModels } from '@/api/settings';
 import { Field } from '@/components/fields';
 import { providerLabel } from '@/components/ModelSelect';
 import { Button } from '@/components/ui/button';
@@ -94,7 +95,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   const shared = !advisory && !task;
   const inherited = task ? 'Board default' : 'Shared default';
   // Even when effort is stale the user needs the current account/model to repair it.
-  const pair = checkAgent({ ...agent, effort: null }, catalog, 'instruction');
+  const pair = checkAgent({ ...agent, legacy: false, effort: null }, catalog, 'instruction');
   const account = catalog?.providers.find((p) => p.id === (pair.provider ?? catalog.defaultProvider));
   const entry = account?.models.find((m) => m.slug === pair.model);
   const providerDefault = { value: PROVIDER_DEFAULT, label: 'Provider default' };
@@ -273,13 +274,16 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   onChange: Edit;
   disabled?: boolean;
 }) {
-  const query = useT3Models();
-  const refresh = useRefreshT3Models();
-  const catalog = query.data;
+  const [search, setSearch] = useState('');
+  const [term, setTerm] = useState('');
   const raw: AgentSettings = task ? taskAgentChoices(task) : board.agentSettings ?? {};
   const executor = resolveAgentSettings(board, task ?? null, 'task');
   const reviewer = resolveAgentSettings(board, task ?? null, 'review');
   const subs = resolveSubagents(board, task ?? null);
+  const { query, refresh, models } = useAgentModels([executor.model, reviewer.model, subs.model, search]);
+  const catalog = query.data;
+  const searching = query.isFetching || refresh.isPending;
+  const canSearch = !searching && (!term.trim() || CatalogId.safeParse(term.trim()).success);
   const previous = task?.runs?.findLast((r) =>
     r.threadRole === 'task' && r.threadId === task.threadId && affectsThreadSelection(r.agentRun),
   )?.agentRun;
@@ -296,13 +300,32 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
     <fieldset disabled={disabled} className="@container grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold">Executor</h4>
-        <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={query.isFetching || refresh.isPending} onClick={() => refresh.mutate()}>
-          <RefreshCw className={cn((query.isFetching || refresh.isPending) && 'animate-spin')} />
+        <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={searching} onClick={() => refresh.mutate(models)}>
+          <RefreshCw className={cn(searching && 'animate-spin')} />
           Refresh T3 models
         </Button>
       </div>
       {(query.isError || refresh.isError) && (
-        <p role="alert" className="text-xs text-warning">Could not refresh the T3 catalog. Saved selections are kept. Reconnect and refresh before starting.</p>
+        <p role="alert" className="text-xs text-warning">Could not refresh the local T3 MCP catalog. Saved selections are kept. Reconnect and refresh before starting.</p>
+      )}
+      {(search || catalog?.providers.some((p) => p.omittedModels)) && (
+        <div className="grid min-w-0 gap-1">
+          <p className="text-xs text-muted-foreground">T3 returned a short list. Search by model name or ID to add more choices.</p>
+          {search && !searching && catalog && !catalog.providers.some((p) => p.models.some((m) =>
+            [m.slug, m.name].some((v) => v.toLowerCase().includes(search.toLowerCase())),
+          )) && <p className="text-xs text-warning">No exact text match in the listed models. Try the model ID.</p>}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Input className="h-7 min-w-0" aria-label="Search T3 models" placeholder="Model name or ID" maxLength={200}
+              value={term} onChange={(e) => setTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                if (canSearch) setSearch(term.trim());
+              }} />
+            <Button size="xs" variant="outline" disabled={!canSearch} onClick={() => setSearch(term.trim())}>Search</Button>
+            {search && <Button size="xs" variant="ghost" onClick={() => { setSearch(''); setTerm(''); }}>Clear</Button>}
+          </div>
+        </div>
       )}
       <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={!!task?.threadId && task.stage !== 'failed'} onChange={onChange} />
       <p className="text-xs text-muted-foreground">

@@ -162,7 +162,13 @@ export const api = {
   patchSettings: (body: PatchSettings) => patch<AppSettings>('/api/settings', body),
   settingsInfo: () => get<SettingsInfo>('/api/settings/info'),
   testConnection: () => post<HealthView>('/api/settings/test-connection'),
-  t3Models: (refresh = false) => get<T3ModelCatalogView>('/api/t3/models' + (refresh ? '?refresh=1' : '')),
+  t3Models: () => get<T3ModelCatalogView>('/api/t3/models'),
+  t3AgentModels: (models: string[], refresh = false) => {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', '1');
+    for (const model of models) params.append('model', model);
+    return get<T3ModelCatalogView>('/api/t3/agent-models?' + params);
+  },
   t3Projects: () => get<T3ProjectView[]>('/api/t3/projects'),
   openPromptsDir: () => post<{ ok: true }>('/api/settings/open-prompts-dir'),
 
