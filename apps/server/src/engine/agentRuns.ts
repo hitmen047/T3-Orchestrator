@@ -207,6 +207,13 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   recordAgentRun(ctx, run, { status: 'prepared' });
 
   if (action === 'start') {
+    if (snapshot.reviewTarget) {
+      // A manual rerun may already have recorded the ID of a still-running executor.
+      const task = ctx.db.select().from(tasks).where(eq(tasks.id, run.taskId!)).get();
+      if (!task || !await reviewedExecutor(ctx, task, snapshot.reviewTarget)) {
+        throw new Error('The executor turn has changed or is not confirmed complete. Wait for T3 to finish and re-run AI review.');
+      }
+    }
     const sent: AgentSelection = selection;
     // A partial legacy pair is completed by the old adapter. Only record known CLI arguments.
     recordAgentRun(ctx, run, {

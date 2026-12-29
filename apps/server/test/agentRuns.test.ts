@@ -555,6 +555,28 @@ describe('failures and recovery', () => {
     expect(h.task(task.id).stage).toBe('done');
   });
 
+  it('blocks a re-review while the recorded external executor turn is still running', async () => {
+    h = await setup({ board: { agentSettings: reviewer, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    await h.finish(task.id, reviewPass(7));
+    const id = h.task(task.id).threadId!;
+    const external = h.fake.externalRun(id);
+    await h.tick();
+    expect(h.task(task.id).lastT3RunId).toBe(external);
+    await runAction(h.ctx, task.id, 'rerun-review', {});
+    expect(calls('start')).toHaveLength(2);
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ status: 'blocked', reason: expect.stringContaining('executor') });
+    h.fake.finishRun(id, implDone('late change'));
+    await h.tick();
+    expect(h.task(task.id).stage).toBe('human_review');
+    await runAction(h.ctx, task.id, 'rerun-review', {});
+    await h.finish(task.id, reviewPass(1));
+    expect(h.task(task.id).stage).toBe('done');
+  });
+
   it('never links a late advanced thread to a legacy Retry fresh that did not reach T3', async () => {
     h = await setup({ board: { aiReview: false, agentSettings: executor } });
     const task = h.newTask({ title });
