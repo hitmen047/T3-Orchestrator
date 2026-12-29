@@ -254,6 +254,10 @@ export class FakeT3Client implements T3Client {
     });
   }
 
+  async agentCatalog(_refresh = false, _searches?: readonly string[]): Promise<T3ModelCatalogView> {
+    return this.modelCatalog();
+  }
+
   async modelCatalog(): Promise<T3ModelCatalogView> {
     this.ensureHealthy();
     const model = (slug: string, name: string, isDefault = false, hidden = false) => ({ slug, name, isDefault, hidden });

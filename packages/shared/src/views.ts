@@ -58,6 +58,8 @@ export interface T3ModelView {
 }
 
 export interface T3ProviderView {
+  /** The public MCP catalog may offer only a shortlist until a search is made. */
+  omittedModels?: number;
   /** Provider instance id, what `--provider` takes. */
   id: string;
   name: string;

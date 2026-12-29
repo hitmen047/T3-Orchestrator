@@ -139,6 +139,8 @@ export interface AgentRunSnapshot {
   previousEffort?: Pick<AgentSelection, 'provider' | 'model' | 'effortKey'>;
   /** Durable intent before the write. Configure can succeed independently of the message. */
   configureTarget?: AgentSelection;
+  /** Verified read support at dispatch. Avoid a second catalog and auth session after start. */
+  canReadSelection?: boolean;
   /** A queue acknowledgement alone does not identify the run that will produce the answer. */
   delivery?: 'queued' | 'unconfirmed' | 'answered';
   interleaved?: boolean;
@@ -197,9 +199,11 @@ export function checkAgent(
   if (!provider && model && agent.legacy && !account?.models.some((m) => m.slug === model)) {
     account = catalog.providers.find((p) => p.models.some((m) => m.slug === model));
   }
-  if (!account || account.status !== 'ready') return fail(`Account ${provider ?? catalog.defaultProvider ?? ''} unavailable. Reconnect it or choose another account.`);
+  if (!provider && !account) return fail('T3 did not identify the default account. Select an account for this model.');
+  if (!account || account.status !== 'ready') return fail(`Account ${provider ?? catalog.defaultProvider} unavailable. Reconnect it or choose another account.`);
   const entry = model ? account.models.find((m) => m.slug === model)
     : account.models.find((m) => m.isDefault) ?? (agent.legacy ? account.models[0] : undefined);
+  if (!entry && !model) return fail(`T3 did not identify the default model for ${account.id}. Select a model.`);
   if (!entry || entry.unavailable) return fail(`${model || 'Default model'} unavailable on ${account.id}. Select a compatible model or reset.`);
   if (effort) {
     if (action !== 'instruction' && !(action === 'start' ? caps?.startOptions : caps?.configureOptions)) {

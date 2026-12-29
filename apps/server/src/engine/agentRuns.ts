@@ -87,9 +87,9 @@ function reasoningKey(catalog: T3ModelCatalogView, selection: AgentSelection) {
   return catalog.providers.find((p) => p.id === selection.provider)?.models.find((m) => m.slug === selection.model)?.effort?.id;
 }
 
-async function freshCatalog(ctx: EngineContext): Promise<T3ModelCatalogView> {
+async function freshCatalog(ctx: EngineContext, ...models: (string | null | undefined)[]): Promise<T3ModelCatalogView> {
   try {
-    return await ctx.t3.modelCatalog(true);
+    return await ctx.t3.agentCatalog(true, models.filter((m): m is string => !!m));
   } catch {
     throw new Error('Could not verify the current T3 catalog. Reconnect, refresh the models and try again.');
   }
@@ -102,7 +102,9 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   const { requested, action, changes, subagents } = snapshot;
   const checkChildren = subagents?.mode === 'instruction' && (subagents.provider || subagents.model || subagents.effort);
   const checkAccount = !requested.legacy && (requested.provider || requested.model || requested.effort);
-  const catalog = checkAccount || action === 'configure' || checkChildren ? await freshCatalog(ctx) : undefined;
+  let catalog = checkAccount || action === 'configure' || checkChildren
+    ? await freshCatalog(ctx, requested.model, checkChildren ? subagents?.model : null, snapshot.previousEffort?.model)
+    : undefined;
   if (subagents) {
     const error = subagentIssue(subagents, catalog);
     if (error) throw new Error(error);
@@ -116,7 +118,10 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   if (action === 'start') {
     const sent: AgentSelection = selection;
     // A partial legacy pair is completed by the old adapter. Only record known CLI arguments.
-    recordAgentRun(ctx, run, { status: 'sending', sent: sent.provider && sent.model ? sent : undefined });
+    recordAgentRun(ctx, run, {
+      status: 'sending', sent: sent.provider && sent.model ? sent : undefined,
+      ...(!requested.legacy && catalog?.capabilities?.configure && { canReadSelection: true }),
+    });
     return {
       provider: sent.provider, model: sent.model,
       ...(sent.effort && sent.effortKey && { effort: { id: sent.effortKey, value: sent.effort } }),
@@ -127,6 +132,10 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     if (!catalog?.capabilities?.configure) throw new Error('Cannot verify thread configure support. Update T3 Code before sending.');
     await idleThread(ctx, run);
     const current = await ctx.t3.threadSelection(run.threadId!);
+    const account = catalog.providers.find((p) => p.id === current.provider);
+    if (account?.omittedModels && !account.models.some((m) => m.slug === current.model)) {
+      catalog = await freshCatalog(ctx, requested.model, current.model, checkChildren ? subagents?.model : null);
+    }
     const target = nextThreadSelection(current, requested, changes!, catalog, snapshot.previousEffort);
     const key = reasoningKey(catalog, target);
     await idleThread(ctx, run);
@@ -161,13 +170,10 @@ export async function confirmStart(ctx: EngineContext, run: RunRow, threadId: st
   if (!run.agentRun) return;
   const { sent, requested } = run.agentRun;
   let confirmed = detail ? observedPair(detail) : undefined;
-  if (!requested.legacy && sent) {
+  if (run.agentRun.canReadSelection && sent) {
     try {
-      const catalog = await ctx.t3.modelCatalog();
-      if (catalog.capabilities?.configure) {
-        const selection = await ctx.t3.threadSelection(threadId);
-        confirmed = observedSelection(selection, reasoningKey(catalog, selection) ?? sent?.effortKey);
-      }
+      const selection = await ctx.t3.threadSelection(threadId);
+      confirmed = observedSelection(selection, sent.effortKey);
     } catch {
       // Older clients may expose only the provider/model from show.
     }

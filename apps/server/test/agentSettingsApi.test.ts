@@ -110,15 +110,19 @@ describe('agent settings API', () => {
   afterEach(() => h?.cleanup());
 
   it('refreshes per-account model options and withholds adapter errors from the client', async () => {
-    const read = vi.spyOn(h.ctx.t3, 'modelCatalog');
-    const catalog: T3ModelCatalogView = await call('GET', '/api/t3/models?refresh=1');
-    expect(read).toHaveBeenCalledWith(true);
+    const read = vi.spyOn(h.ctx.t3, 'agentCatalog');
+    await call('GET', '/api/t3/models');
+    expect(read).not.toHaveBeenCalled();
+    const catalog: T3ModelCatalogView = await call('GET', '/api/t3/agent-models?refresh=1&model=gpt-5.5&model=custom%2Flarge');
+    expect(read).toHaveBeenCalledWith(true, ['gpt-5.5', 'custom/large']);
+    await call('GET', '/api/t3/agent-models?model=--wait', undefined, 400);
+    await call('GET', '/api/t3/agent-models?' + 'model=x&'.repeat(7), undefined, 400);
     expect(catalog.capabilities).toMatchObject({ startOptions: true, configure: true, configureOptions: true });
     const levels = (id: string) => catalog.providers.find((p) => p.id === id)?.models.find((m) => m.slug === 'gpt-5.5')?.effort;
     expect(levels('codex')).toMatchObject({ id: 'reasoningEffort', values: expect.arrayContaining(['low', 'high']) });
     expect(levels('codex-work')).toEqual({ id: 'reasoningEffort', values: ['medium', 'high'] });
     read.mockRejectedValueOnce(new Error('private account details'));
-    const failure = await call('GET', '/api/t3/models?refresh=1', undefined, 503);
+    const failure = await call('GET', '/api/t3/agent-models?refresh=1', undefined, 503);
     expect(failure.error.code).toBe('T3_UNAVAILABLE');
     expect(JSON.stringify(failure)).not.toContain('private account details');
     read.mockRestore();

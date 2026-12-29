@@ -57,7 +57,8 @@ function validateEdit(
 
 async function editCatalog(ctx: EngineContext, patch: AgentSettings) {
   if (!Object.entries(patch).some(([key, value]) => key !== 'skipAiReview' && value != null)) return;
-  return ctx.t3.modelCatalog().catch(() => undefined);
+  const models = [patch.executorModel, patch.reviewerModel, patch.subagentModel];
+  return ctx.t3.agentCatalog(false, models.filter((m): m is string => !!m && m !== PROVIDER_DEFAULT)).catch(() => undefined);
 }
 
 export async function validateBoardEdit(ctx: EngineContext, boardId: string | null, patch: Partial<BoardSettings>) {

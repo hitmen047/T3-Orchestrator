@@ -4,39 +4,18 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/http/app.ts';
 import { CliT3Client } from '../src/t3/CliT3Client.ts';
-import { normalizeModelCatalog } from '../src/t3/T3Client.ts';
+import { reply, serve } from './catalogServer.ts';
 import { cliCapabilities, modelEffort, observedSelection, parseThreadSelection, selectionArgs, verifySelection } from '../src/t3/agentOptions.ts';
 import { buildArgs, type Launcher } from '../src/t3/launcher.ts';
 import { implDone, setup } from './harness.ts';
 
-const descriptor = {
-  type: 'select', id: 'reasoningEffort',
-  options: [{ id: 'high' }, { id: 'low' }, { id: 'text-only' }, { id: '--flag' }],
-  promptInjectedValues: ['text-only'],
-};
-
-it('reads direct and profiled reasoning choices without leaking account details or prompt-only modes', () => {
-  const catalog = normalizeModelCatalog({
-    providers: [
-      { instanceId: 'work', displayName: 'Codex', status: 'ready', auth: { status: 'authenticated', secret: 'do-not-return' },
-        models: [
-          { slug: 'a', capabilities: { optionProfileId: 'p' } },
-          { slug: 'b', capabilities: { optionDescriptors: [{ ...descriptor, id: 'my_thinking', role: 'reasoning' }] } },
-          { slug: 'c', capabilities: { optionProfileId: 'missing' } },
-        ] },
-      { instanceId: 'other', displayName: 'Codex', status: 'ready', auth: { status: 'unauthenticated' }, models: [] },
-      { instanceId: 'hidden', enabled: false, models: [] },
-    ],
-    modelCapabilityProfiles: { p: [{ ...descriptor, id: 'serviceTier' }, descriptor] },
-  });
-  expect(catalog.providers.map((p) => [p.id, p.status])).toEqual([['work', 'ready'], ['other', 'unavailable']]);
-  expect(catalog.providers[0]!.models.map((m) => m.effort)).toEqual([
-    { id: 'reasoningEffort', values: ['high', 'low'] }, { id: 'my_thinking', values: ['high', 'low'] }, undefined,
-  ]);
-  expect(JSON.stringify(catalog)).not.toContain('do-not-return');
-  expect(modelEffort({ optionDescriptors: [{ ...descriptor, role: 'mode' }] }, null)).toBeUndefined();
-  expect(modelEffort({ optionDescriptors: [{ ...descriptor, id: 'serviceTier', role: 'reasoning' }] }, null)).toBeUndefined();
-  expect(modelEffort({ optionDescriptors: [{ ...descriptor, id: 'effort' }] }, null)?.id).toBe('effort');
+it('keeps only advertised levels of one known reasoning control', () => {
+  const reasoning = { id: 'reasoningEffort', values: ['high', 'xtra', 'high', true, '--flag'] };
+  const speed = { id: 'serviceTier', values: ['fast'] };
+  expect(modelEffort([speed, reasoning])).toEqual({ id: 'reasoningEffort', values: ['high', 'xtra'] });
+  expect(modelEffort([speed])).toBeUndefined();
+  expect(modelEffort([{ ...reasoning, id: 'custom-option' }])).toBeUndefined();
+  expect(modelEffort([reasoning, { ...reasoning, id: 'effort' }])).toBeUndefined();
 });
 
 it('distinguishes missing flags, missing commands and unknown capabilities', () => {
@@ -90,7 +69,9 @@ if (args.includes('--provider')) {
   });
   if (!fs.existsSync(file('stuck'))) fs.writeFileSync(file('selection'), JSON.stringify({ instanceId: arg('--provider'), model: arg('--model'), options }));
 }
-if (args[1] === 'configure') console.log(fs.readFileSync(file('selection'), 'utf8'));
+if (args[0] === 'auth' && args[2] === 'issue') console.log(JSON.stringify({ token: 'not-a-live-token', sessionId: 'test-only' }));
+else if (args[0] === 'auth' && args[2] === 'revoke') console.log('ok');
+else if (args[1] === 'configure') console.log(fs.readFileSync(file('selection'), 'utf8'));
 else if (args[1] === 'show') {
   const selection = JSON.parse(fs.readFileSync(file('selection'), 'utf8'));
   const thread = {
@@ -122,6 +103,43 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     client = new CliT3Client({ t3Home: dir, cliPath: () => process.platform === 'win32' ? shim : script });
     expect(client.getLauncher()?.kind).toBe('direct');
   });
+
+  async function mockRuntime() {
+    let fail = false;
+    const { origin, requests } = await serve(({ id }, res) => {
+      if (fail) return res.writeHead(403).end('private details');
+      const providers = ['codex-work', 'codex'].map((providerInstanceId) => ({
+        providerInstanceId, canRunChildTask: true, constraints: [], models: [
+          { id: 'gpt-5.5', options: [{ id: 'reasoningEffort', values: ['high', 'medium'] }] },
+        ],
+      }));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(reply(id, { structuredContent: { providers } }));
+    });
+    fs.mkdirSync(path.join(dir, 'userdata'));
+    fs.writeFileSync(path.join(dir, 'userdata', 'server-runtime.json'), JSON.stringify({ origin }));
+    return { requests, reject: () => { fail = true; } };
+  }
+
+  it('uses a short-lived read-only CLI session for the public catalog and revokes it even after errors', async () => {
+    const runtime = await mockRuntime();
+    const catalog = await client.agentCatalog(false, ['gpt-5.5']);
+    expect(catalog.capabilities?.startOptions).toBe(true);
+    expect(catalog.providers).toHaveLength(2);
+    expect(await client.agentCatalog(false, ['gpt-5.5'])).toBe(catalog);
+    expect(await client.agentCatalog(false, [])).toBe(catalog);
+    expect(runtime.requests.map((r) => r.body?.method)).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
+    expect(runtime.requests.at(-1)?.body?.params?.name).toBe('orchestrator_capabilities');
+    const session = [
+      ['auth', 'session', 'issue', '--scope', 'orchestration:read', '--ttl', '5m', '--label', 'T3 Orchestra', '--subject', 'mcp-client', '--json'],
+      ['auth', 'session', 'revoke', 'test-only'],
+    ];
+    expect(calls().map((c) => c.args)).toEqual(session);
+    runtime.reject();
+    await expect(client.agentCatalog(true, ['gpt-5.5'])).rejects.toThrow(/MCP model catalog/);
+    expect(calls().map((c) => c.args)).toEqual([...session, ...session]);
+    expect(JSON.stringify(catalog)).not.toContain('not-a-live-token');
+  }, 15_000);
 
   it('passes the first turn once, verifies configure and uses stdin for every prompt', async () => {
     expect(await client.capabilities()).toEqual({ startOptions: true, configure: true, configureOptions: true });
@@ -163,7 +181,9 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
   it('drives the CLI from REST and withholds send until it has verified an effort reset', async () => {
     const h = await setup({ board: { aiReview: false, agentSettings: { executorProvider: 'codex', executorModel: 'gpt-5.5' } } });
     try {
-      // The catalog, health and project list stay fake. Thread I/O goes through the temporary executable.
+      // Only the disposable CLI and loopback MCP server receive calls from this REST test.
+      await mockRuntime();
+      vi.spyOn(h.fake, 'agentCatalog').mockImplementation(client.agentCatalog.bind(client));
       fs.writeFileSync(path.join(dir, 'result'), implDone());
       vi.spyOn(h.fake, 'startThread').mockImplementation(client.startThread.bind(client));
       vi.spyOn(h.fake, 'show').mockImplementation(client.show.bind(client));
@@ -180,13 +200,13 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
         return await response.json() as { id: string };
       };
       const task = await request('POST', 'boards/' + h.board.id + '/tasks', {
-        title: 'Проверка', agentSettings: { executorProvider: 'codex-work', executorEffort: 'high' },
+        title: 'Проверка', agentSettings: { executorProvider: 'codex-work', executorModel: 'gpt-5.5', executorEffort: 'high' },
       });
       const route = 'tasks/' + task.id;
       await request('POST', route + '/actions/start', {});
       await h.tick();
       expect(h.task(task.id).stage).toBe('human_review');
-      expect(calls()[0]!.args).toEqual(expect.arrayContaining(['codex-work', 'gpt-5.5', 'reasoningEffort=high']));
+      expect(calls().find((c) => c.args[1] === 'start')!.args).toEqual(expect.arrayContaining(['codex-work', 'gpt-5.5', 'reasoningEffort=high']));
       await request('PATCH', route, { agentSettings: { executorEffort: '$default' } });
       fs.writeFileSync(path.join(dir, 'stuck'), '1');
       await request('POST', route + '/actions/request-changes', { text: 'Обратная связь' });
@@ -194,7 +214,7 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
       expect(calls().some((c) => c.args[1] === 'send')).toBe(false);
       fs.unlinkSync(path.join(dir, 'stuck'));
       await request('POST', route + '/actions/resume', { note: 'Теперь можно продолжить.' });
-      const delivered = calls().filter((c) => c.args[1] !== 'show');
+      const delivered = calls().filter((c) => c.args[0] === 'thread' && c.args[1] !== 'show');
       expect(delivered.map((c) => c.args[1])).toEqual([
         'start', 'configure', // first turn, readback
         'configure', 'configure', // read, rejected reset

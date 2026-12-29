@@ -6,6 +6,7 @@ import { childLog } from '../log.ts';
 import { sleep } from '../util.ts';
 import type { T3ModelCatalogView } from '@t3-orchestra/shared';
 import { buildArgs, resolveLauncher, type Launcher } from './launcher.ts';
+import { readAgentCatalog } from './agentCatalog.ts';
 import { cliCapabilities, parseThreadSelection, selectionArgs, verifySelection, type ThreadSelection } from './agentOptions.ts';
 import {
   normalizeBackgroundWork,
@@ -51,6 +52,7 @@ export class CliT3Client implements T3Client {
   private launcher: Launcher | null = null;
   private launcherError: string | null = null;
   private catalog: { at: number; value: Promise<T3ModelCatalogView> } | null = null;
+  private agentModels: { at: number; key: string; value: Promise<T3ModelCatalogView> } | null = null;
   private shell: { at: number; value: Promise<unknown> } | null = null;
 
   constructor(private readonly opts: CliT3ClientOptions) {}
@@ -65,6 +67,7 @@ export class CliT3Client implements T3Client {
     this.launcher = null;
     this.launcherError = null;
     this.catalog = null;
+    this.agentModels = null;
     this.shell = null;
   }
 
@@ -293,7 +296,7 @@ export class CliT3Client implements T3Client {
    */
   async settleThreads(threadIds: string[]): Promise<ThreadCommandResult[]> {
     if (!threadIds.length) return [];
-    return this.withWsSession(['orchestration:read', 'orchestration:operate'], (origin, token) =>
+    return this.withSession(['orchestration:read', 'orchestration:operate'], (origin, token) =>
       dispatchThreadCommands({ origin, token, type: 'thread.settle', threadIds }),
     );
   }
@@ -305,12 +308,34 @@ export class CliT3Client implements T3Client {
     return cliCapabilities(start, configure, configure ? null : await help());
   }
 
-  /** Augment Orchestra's existing model catalog. Explicit refresh also re-reads a replaced Windows shim. */
-  modelCatalog(refresh = false): Promise<T3ModelCatalogView> {
-    if (!refresh && this.catalog && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.value;
+  /** Discover advanced settings exclusively via the public MCP catalog and local CLI help. */
+  async agentCatalog(refresh = false, searches: readonly string[] = []): Promise<T3ModelCatalogView> {
+    const key = JSON.stringify([...new Set(searches)].sort());
+    const cached = this.agentModels;
+    if (!refresh && cached && Date.now() - cached.at < CATALOG_TTL_MS) {
+      if (cached.key === key) return cached.value;
+      const result = await cached.value;
+      // Most changes just select a visible model. Avoid issuing a session on each click.
+      const covers = searches.every((id) => result.providers.some((p) => p.models.some((m) => m.slug === id)) &&
+        result.providers.every((p) => !p.omittedModels || p.models.some((m) => m.slug === id)));
+      if (covers && this.agentModels === cached) return result;
+    }
+    // A T3 update can replace a Windows shim while the Orchestra server stays open.
     this.launcher = null;
-    const source = this.withWsSession(['orchestration:read'], async (origin, token) => normalizeModelCatalog(await getServerConfig({ origin, token })));
+    const source = this.withSession(['orchestration:read'], (origin, token) => readAgentCatalog(origin, token, searches), 'mcp');
     const value = Promise.all([source, this.capabilities()]).then(([catalog, capabilities]) => ({ ...catalog, capabilities }));
+    const entry = { at: Date.now(), key, value };
+    this.agentModels = entry;
+    value.catch(() => {
+      if (this.agentModels === entry) this.agentModels = null;
+    });
+    return value;
+  }
+
+  /** Original provider picker and legacy partial selections. */
+  modelCatalog(): Promise<T3ModelCatalogView> {
+    if (this.catalog && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.value;
+    const value = this.withSession(['orchestration:read'], async (origin, token) => normalizeModelCatalog(await getServerConfig({ origin, token })));
     const entry = { at: Date.now(), value };
     this.catalog = entry;
     value.catch(() => {
@@ -332,7 +357,7 @@ export class CliT3Client implements T3Client {
   /** T3's shell snapshot (~2 KB per thread), reused when it is at most `maxAgeMs` old. */
   private shellSnapshot(maxAgeMs: number): Promise<unknown> {
     if (this.shell && Date.now() - this.shell.at <= maxAgeMs) return this.shell.value;
-    const value = this.withWsSession(['orchestration:read'], (origin, token) => getShellSnapshot({ origin, token }));
+    const value = this.withSession(['orchestration:read'], (origin, token) => getShellSnapshot({ origin, token }));
     const entry = { at: Date.now(), value };
     this.shell = entry;
     value.catch(() => {
@@ -341,15 +366,16 @@ export class CliT3Client implements T3Client {
     return value;
   }
 
-  /** Runs `fn` against T3's `/ws` with a short-lived session from `t3 auth session issue`, revoked afterwards. */
-  private async withWsSession<T>(scopes: string[], fn: (origin: string, token: string) => Promise<T>): Promise<T> {
+  /** Reuse Orchestra's short-lived CLI authorization. MCP needs a client subject. */
+  private async withSession<T>(scopes: string[], fn: (origin: string, token: string) => Promise<T>, target: 'ws' | 'mcp' = 'ws'): Promise<T> {
     const runtime = readServerRuntime(this.opts.t3Home);
     if (!runtime) throw new T3CliError({ message: 'T3 Code server runtime info not found (is T3 running?)', code: 'ENOENT', unavailable: true });
     const out = await this.exec(
-      ['auth', 'session', 'issue', ...scopes.flatMap((s) => ['--scope', s]), '--ttl', '5m', '--label', 'T3 Orchestra', '--json'],
+      ['auth', 'session', 'issue', ...scopes.flatMap((s) => ['--scope', s]), '--ttl', '5m', '--label', 'T3 Orchestra',
+        ...(target === 'mcp' ? ['--subject', 'mcp-client'] : []), '--json'],
       { timeoutMs: WRITE_TIMEOUT_MS },
     );
-    // Parsed here rather than with parseJson, whose errors would carry the token in `stdout`.
+    // Never include the bearer token in an error.
     let issued: Record<string, unknown> = {};
     try {
       issued = JSON.parse(out.slice(Math.max(0, out.indexOf('{')))) as Record<string, unknown>;
@@ -360,7 +386,7 @@ export class CliT3Client implements T3Client {
     try {
       return await fn(runtime.origin, issued.token);
     } catch (err) {
-      throw new T3CliError({ message: err instanceof Error ? err.message : String(err), code: 'EWS', unavailable: true });
+      throw new T3CliError({ message: err instanceof Error ? err.message : String(err), code: target === 'mcp' ? 'EMCP' : 'EWS', unavailable: true });
     } finally {
       if (typeof issued.sessionId === 'string') {
         await this.exec(['auth', 'session', 'revoke', issued.sessionId], { timeoutMs: READ_TIMEOUT_MS }).catch((err) =>

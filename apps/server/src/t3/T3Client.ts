@@ -1,7 +1,7 @@
 // The T3 Code adapter interface (spec §11.2). The board logic only talks to this.
 import type { T3ModelCatalogView, T3ModelView, T3ProviderView } from '@t3-orchestra/shared';
 import type { ThreadCommandResult } from './T3Ws.ts';
-import { modelEffort, type ModelOption, type ThreadSelection } from './agentOptions.ts';
+import type { ModelOption, ThreadSelection } from './agentOptions.ts';
 
 export type { ThreadCommandResult };
 
@@ -102,7 +102,9 @@ export interface T3Client {
   /** Settles threads in T3's sidebar. Throws only when T3 cannot be reached at all. */
   settleThreads(threadIds: string[]): Promise<ThreadCommandResult[]>;
   /** The providers enabled in T3 and their models. */
-  modelCatalog(refresh?: boolean): Promise<T3ModelCatalogView>;
+  modelCatalog(): Promise<T3ModelCatalogView>;
+  /** Public account/model options and installed CLI flags for the new controls. */
+  agentCatalog(refresh?: boolean, searches?: readonly string[]): Promise<T3ModelCatalogView>;
   /** The projects T3 knows (the CLI cannot list them). */
   listProjects(): Promise<T3Project[]>;
   /** Background work per thread id, read fresh (the CLI cannot show it). Threads without any are left out. */
@@ -240,24 +242,15 @@ export function normalizeModelCatalog(raw: unknown): T3ModelCatalogView {
     if (!id || x.enabled === false) return [];
     const hidden = new Set(strs(prefs[id]?.hiddenModels));
     const order = strs(prefs[id]?.modelOrder);
-    const unavailable = new Set((Array.isArray(x.subProviders) ? x.subProviders : [])
-      .filter((p) => p?.unavailableReason).map((p) => p.name));
     const rank = (slug: string) => (order.includes(slug) ? order.indexOf(slug) : order.length);
     const models = (Array.isArray(x.models) ? x.models : [])
       .flatMap((m): T3ModelView[] => {
         const y = (m ?? {}) as Record<string, unknown>;
         const slug = str(y.slug);
-        const effort = modelEffort(y.capabilities, o.modelCapabilityProfiles);
-        return slug ? [{
-          slug, name: str(y.name) ?? slug, isDefault: y.isDefault === true, hidden: hidden.has(slug),
-          ...(effort && { effort }),
-          ...(y.subProvider && unavailable.has(y.subProvider) ? { unavailable: true } : {}),
-        }] : [];
+        return slug ? [{ slug, name: str(y.name) ?? slug, isDefault: y.isDefault === true, hidden: hidden.has(slug) }] : [];
       })
       .sort((a, b) => rank(a.slug) - rank(b.slug));
-    const auth = x.auth as Record<string, unknown> | undefined;
-    const offline = x.installed === false || x.availability === 'unavailable' || auth?.status === 'unauthenticated';
-    return [{ id, name: str(x.displayName) ?? id, status: offline ? 'unavailable' : str(x.status) ?? 'unknown', models }];
+    return [{ id, name: str(x.displayName) ?? id, status: str(x.status) ?? 'unknown', models }];
   });
   const selection = (settings.defaultModelSelection ?? {}) as Record<string, unknown>;
   return { defaultProvider: str(selection.instanceId), providers };

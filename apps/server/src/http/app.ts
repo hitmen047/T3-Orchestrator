@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   AcceptPlanBody,
   AddSuggestionsBody,
+  CatalogId,
   CreateMilestoneBody,
   DismissSuggestionsBody,
   PatchMilestoneBody,
@@ -227,9 +228,17 @@ export function createApp(o: AppOptions): Hono {
   });
   app.get('/api/t3/models', async (c) => {
     try {
-      return c.json(await ctx.t3.modelCatalog(c.req.query('refresh') === '1'));
+      return c.json(await ctx.t3.modelCatalog());
     } catch (err) {
       throw new AppError('T3_UNAVAILABLE', 'Could not read the T3 catalog. Check the connection and refresh.', 503);
+    }
+  });
+  app.get('/api/t3/agent-models', async (c) => {
+    const searches = CatalogId.array().max(6).parse(c.req.queries('model') ?? []);
+    try {
+      return c.json(await ctx.t3.agentCatalog(c.req.query('refresh') === '1', searches));
+    } catch {
+      throw new AppError('T3_UNAVAILABLE', 'Could not read the local T3 MCP catalog. Check T3 Code and refresh.', 503);
     }
   });
   app.get('/api/t3/projects', async (c) => {

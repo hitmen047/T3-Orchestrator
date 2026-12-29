@@ -17,7 +17,6 @@ const record = (raw: unknown) => raw && typeof raw === 'object' ? raw as Record<
 const validId = (v: unknown): v is string => typeof v === 'string' && v === v.trim() && CatalogId.safeParse(v).success;
 const optionId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z][a-zA-Z0-9._:-]{0,79}$/.test(id);
 const isEffort = (id: string) => id === 'reasoningEffort' || id === 'effort' || id === 'thought_level';
-const unrelated = /^(?:fastMode|speed|serviceTier|permissionMode|runtimeMode|mode|approvalPolicy|sandboxMode)$/i;
 
 export function cliCapabilities(start: string | null, configure: string | null, thread: string | null): Capabilities {
   const has = (help: string, flag: string) => new RegExp(`^\\s*--${flag}(?:\\s|$)`, 'm').test(help);
@@ -32,21 +31,14 @@ export function cliCapabilities(start: string | null, configure: string | null, 
   };
 }
 
-/** Only expose the selectable reasoning control. Ignore prompt tricks, modes, speed and account config. */
-export function modelEffort(raw: unknown, profiles: unknown): T3ModelView['effort'] {
-  const capabilities = record(raw);
-  const profile = capabilities.optionProfileId;
-  const descriptors = capabilities.optionDescriptors ?? (typeof profile === 'string' ? record(profiles)[profile] : undefined);
-  if (!Array.isArray(descriptors)) return;
-  for (const item of descriptors) {
-    const d = record(item);
-    if (d.type !== 'select' || !optionId(d.id) || unrelated.test(d.id) || !Array.isArray(d.options)) continue;
-    if (d.role !== 'reasoning' && (d.role != null || !isEffort(d.id))) continue;
-    const injected = new Set(Array.isArray(d.promptInjectedValues) ? d.promptInjectedValues : []);
-    const values = d.options.map((option) => record(option).id).filter(validId)
-      .filter((id) => !injected.has(id) && id !== 'true' && id !== 'false');
-    if (values.length) return { id: d.id, values: [...new Set(values)] };
-  }
+/** Only expose an unambiguous, selectable reasoning option from orchestrator_capabilities. */
+export function modelEffort(options: unknown): T3ModelView['effort'] {
+  if (!Array.isArray(options)) return;
+  const levels = options.map(record).filter((o) => typeof o.id === 'string' && isEffort(o.id));
+  const level = levels[0];
+  if (levels.length !== 1 || !level || !optionId(level.id) || !Array.isArray(level.values)) return;
+  const values = level.values.filter(validId).filter((id) => id !== 'true' && id !== 'false');
+  if (values.length) return { id: level.id, values: [...new Set(values)] };
 }
 
 /** configure --json returns the selection itself. Some clients wrap it or use a map for options. */
