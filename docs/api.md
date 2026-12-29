@@ -15,6 +15,7 @@ as `@t3-orchestra/shared`.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/health` | | `HealthView` |
+| GET | `/api/t3/models` | `?refresh=1` to bypass the catalog cache | `T3ModelCatalogView` with CLI capabilities and per-model reasoning choices |
 | GET | `/api/settings` | | `AppSettings` |
 | PATCH | `/api/settings` | `PatchSettings` (deep-partial for `notifications`, `boardDefaults`) | `AppSettings` |
 | GET | `/api/settings/info` **+** | | `SettingsInfo`: `{ dataDir, port, publicUrl, fake, launcher: { kind, command, cliPath } \| null, promptsDir, overriddenPrompts: string[], templates: string[] }` |
@@ -22,6 +23,57 @@ as `@t3-orchestra/shared`.
 | POST | `/api/settings/open-prompts-dir` **+** | | `{ ok: true }` (opens the overrides folder in the OS file browser) |
 
 Global "Pause all" is `PATCH /api/settings { pauseAll: true }`.
+
+## Agent settings
+
+The [agent settings guide](agent-settings.md) covers the UI and the CLI support matrix.
+`POST /api/boards`, `PATCH /api/boards/:id`, the corresponding task create and patch endpoints,
+and `PATCH /api/settings` under `boardDefaults` accept a sparse `agentSettings` object.
+
+| Keys | Values |
+| --- | --- |
+| `executorProvider`, `reviewerProvider`, `subagentProvider` | T3 instance ID or `"$default"` for no account preference |
+| `executorModel`, `reviewerModel`, `subagentModel` | Model slug or `"$default"` for the selected provider's default |
+| `executorEffort`, `reviewerEffort`, `subagentEffort` | A value offered for that pair, or `"$default"` for no explicit level |
+| `subagentMode` | `default`, `instruction` or `ask-off`. Strict `off` and `managed` are reserved and rejected until enforceable. |
+| `maxSubagents` | Integer 1–20 or `"$default"` for no count request. Advisory total per executor turn. |
+| `subagentRoles` | Single line up to 300 characters. Empty string explicitly requests no roles. |
+| `skipAiReview` | Boolean on tasks only. The board's review switch and automatic trivial-task skip still apply. |
+
+A missing PATCH key leaves its value alone. A field set to `null` removes that override.
+`agentSettings: null` clears all known agent preferences on the resource. Tasks inherit
+from the current board. Board creation copies application defaults once. Existing board
+`defaultProvider`, `defaultModel`, `reviewerModel` and `plannerModel` remain shared fallbacks.
+The old task fields `providerOverride`, `modelOverride` and `skipAiReview` are still accepted
+and kept in sync. If both representations occur in one request the named nested field wins.
+
+For example, this task PATCH keeps the board's model and asks the provider to choose the effort.
+
+```json
+{
+  "agentSettings": {
+    "executorModel": null,
+    "executorEffort": "$default",
+    "skipAiReview": false,
+    "subagentMode": "instruction",
+    "maxSubagents": 2
+  }
+}
+```
+
+`GET /api/t3/models` returns `capabilities.startOptions`, `configure` and `configureOptions`.
+Each flag is true, false or null (unknown). A model can include `effort: { id, values }`.
+The adapter derives option IDs. Clients cannot submit option keys, CLI flags or permission settings.
+Unsupported edits return HTTP 400. Unrelated edits and clearing a selection remain possible
+when an account disappears. The server checks the effective selection again before delivery.
+
+Task detail includes `runs[].agentRun` for new executor and reviewer runs. The run transaction
+captures the requested values, sources, subagent preferences and action. Delivery adds status
+(`requested`, `prepared`, `sending`, `sent`, `blocked`, `uncertain`), known arguments,
+observed values, and any mismatch or failure reason. Inspect the returned task and run status
+after an action. An accepted action may still result in Failed or Human Review. Earlier runs
+have no settings snapshot. Migration `0016_orchestra_agent_settings` adds only nullable JSON
+text columns on boards, tasks and runs. No existing rows are rewritten.
 
 ## Boards
 

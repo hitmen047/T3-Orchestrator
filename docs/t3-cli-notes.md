@@ -1,8 +1,19 @@
 # T3 CLI notes (M0 spike findings)
 
+## Agent settings follow-up
+
+On Windows with T3 Code 0.1.18, the installed command help confirms `thread start` and
+`thread configure` accept a provider/model pair and repeated `--option id=value`.
+`thread send` takes the message for the existing thread. See the [capability table and
+verification scope](agent-settings.md#t3-capabilities-and-boundaries) and
+[read-only update checks](agent-settings-windows.md#update-t3-code-independently).
+The older spike below can start real turns. It is unnecessary for routine capability checks.
+
+## Original spike
+
 Recorded 2026-11-05 against **T3 Code 0.1.8-nightly.20261104.4165** (desktop, nightly) on Windows 10,
 by `apps/server/scripts/spike.ts` (`pnpm --filter @t3-orchestra/server spike <scratch-repo> [report.json]`).
-The adapter (`apps/server/src/t3/`) follows these findings; re-run the spike after T3 updates.
+These observations describe the earlier adapter (`apps/server/src/t3/`) and can differ from the installed CLI.
 
 ## Launching
 

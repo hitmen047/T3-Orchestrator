@@ -11,6 +11,7 @@ Status: early and experimental. Built and tested on Windows only. Not affiliated
 - **Plan:** a planner agent turns one prompt into 3-40 tasks with dependencies and acceptance criteria.
 - **Board:** tasks move through Backlog, Ready, Running, AI Review, Human Review and Done, plus Needs Input and Failed.
 - **Run:** start tasks by hand or turn on Auto-run. The scheduler respects dependencies, a parallel limit, and file overlap.
+- **Agent settings** let boards and individual cards choose executor and AI reviewer accounts, models and reasoning levels. [See the controls and T3 limitations](docs/agent-settings.md).
 - **Isolate:** each task gets its own branch and git worktree.
 - **Review:** a separate AI reviewer checks each task. Blocking findings go back to the task agent for fix rounds.
 - **Needs input:** when an agent asks a question, the card moves to Needs Input and you get a desktop notification. Answer in T3 and the card moves back.
@@ -18,6 +19,8 @@ Status: early and experimental. Built and tested on Windows only. Not affiliated
 - **Extras:** milestones/roadmap, project overview and insights, security audits and scans, a context knowledge graph, project run/preview, and a read-only MCP server.
 
 ## Requirements
+
+Before using the advanced agent branch with an existing database, follow the [Windows backup, update and rollback guide](docs/agent-settings-windows.md).
 
 - Node 22+ and pnpm 10
 - git
