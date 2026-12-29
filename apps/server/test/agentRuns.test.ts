@@ -1,0 +1,321 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PROVIDER_DEFAULT, type AgentSettings } from '@t3-orchestra/shared';
+import { runs } from '../src/db/schema.ts';
+import { taskDetailView } from '../src/db/views.ts';
+import { runAction } from '../src/engine/actions.ts';
+import { patchBoard } from '../src/engine/boards.ts';
+import { insertRun, launchRun, modelFor } from '../src/engine/runs.ts';
+import { applyTransition } from '../src/engine/transitions.ts';
+import { patchTask } from '../src/engine/tasks.ts';
+import { T3CliError, type StartThreadOptions } from '../src/t3/T3Client.ts';
+import { implDone, reviewChanges, reviewPass, setup, type Harness } from './harness.ts';
+
+const executor = { executorProvider: 'codex', executorModel: 'gpt-5.5', executorEffort: 'high' };
+const reviewer = { reviewerProvider: 'claudeAgent', reviewerModel: 'claude-opus-5-5', reviewerEffort: 'medium' };
+const advice: AgentSettings = {
+  subagentMode: 'instruction', subagentProvider: 'codex', subagentModel: 'gpt-5.5-mini', subagentEffort: 'low',
+  maxSubagents: 2, subagentRoles: 'Review tests',
+};
+const started = { provider: 'codex', model: 'gpt-5.5', effort: { id: 'reasoningEffort', value: 'high' } };
+const title = 'Проверка работы с карточкой';
+let h: Harness;
+afterEach(() => h?.cleanup());
+
+function calls(op: string) {
+  return h.fake.calls.filter((c) => c.op === op).map((c) => c.args as StartThreadOptions);
+}
+
+async function humanReview(settings: AgentSettings = executor) {
+  h = await setup({ board: { aiReview: false, agentSettings: settings } });
+  const t = h.newTask({ title });
+  await runAction(h.ctx, t.id, 'start', {});
+  await h.finish(t.id, implDone());
+  expect(h.task(t.id).stage).toBe('human_review');
+  return h.task(t.id);
+}
+
+describe('agent run snapshots', () => {
+  it('keeps the old provider, model and prompts for legacy clients with no new CLI dependencies', async () => {
+    h = await setup({ board: { defaultProvider: 'shared', defaultModel: 'base', reviewerModel: 'critic', plannerModel: 'plan' } });
+    const catalog = vi.spyOn(h.fake, 'modelCatalog').mockRejectedValue(new Error('old client'));
+    const task = h.newTask({ title, providerOverride: 'old', modelOverride: 'special' });
+    expect(modelFor(h.board, task, 'plan')).toEqual({ provider: 'shared', model: 'plan' });
+    await runAction(h.ctx, task.id, 'start', {});
+    expect(calls('start')[0]).toMatchObject({ provider: 'old', model: 'special' });
+    expect(calls('start')[0]!.message).not.toContain('Subagents (advisory)');
+    await h.finish(task.id, implDone());
+    expect(calls('start')[1]).toMatchObject({ provider: 'shared', model: 'critic' });
+    await h.finish(task.id, reviewPass());
+    const thread = h.fake.get(h.task(task.id).threadId!);
+    thread.detail.model = 'manually-set';
+    await runAction(h.ctx, task.id, 'send-message', { text: 'next' });
+    expect(thread.detail.model).toBe('manually-set');
+    expect(catalog).not.toHaveBeenCalled();
+    expect(calls('configure')).toEqual([]);
+  });
+
+  it('saves overrides before Auto-run and freezes the request across board edits and duplicate launches', async () => {
+    h = await setup({ board: { autoRun: true, agentSettings: { ...executor, ...advice } } });
+    const task = h.newTask({ title, agentSettings: { executorProvider: 'codex-work' } });
+    await runAction(h.ctx, task.id, 'move-to-ready', {});
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const original = h.fake.modelCatalog.bind(h.fake);
+    vi.spyOn(h.fake, 'modelCatalog').mockImplementationOnce(async () => { await gate; return original(); });
+    const running = h.engine.scheduler.run();
+    const queued = h.openRun(task.id)!;
+    expect(queued.agentRun?.requested).toMatchObject({ provider: 'codex-work', effort: 'high', sources: { provider: 'task', effort: 'board' } });
+    await launchRun(h.ctx, queued.id);
+    await patchBoard(h.ctx, h.board.id, { agentSettings: { executorEffort: 'medium', maxSubagents: 4 } });
+    release();
+    await running;
+    expect(calls('start')).toHaveLength(1);
+    expect(calls('start')[0]).toMatchObject({ ...started, provider: 'codex-work' });
+    expect(calls('send')).toEqual([]);
+    const snapshot = taskDetailView(h.db, task.id, { staleAfterMinutes: 15 })!.runs[0]!.agentRun!;
+    expect(snapshot).toMatchObject({
+      status: 'sent', subagents: { maxSubagents: 2 },
+      confirmed: { provider: 'codex-work', effort: 'high', effortKey: 'reasoningEffort' },
+    });
+    await launchRun(h.ctx, queued.id);
+    expect(calls('start')).toHaveLength(1);
+  });
+
+  it('runs Review → Fix → Review on distinct accounts and respects edits while running', async () => {
+    h = await setup({ board: { agentSettings: { ...executor, ...reviewer, ...advice }, defaultProvider: 'planner-account', plannerModel: 'plan' } });
+    const t = h.newTask({ title });
+    expect(modelFor(h.board, t, 'plan')).toEqual({ provider: 'planner-account', model: 'plan' });
+    await runAction(h.ctx, t.id, 'start', {});
+    const taskThread = h.task(t.id).threadId;
+    patchTask(h.ctx, t.id, { agentSettings: { executorEffort: 'medium' } });
+    expect(calls('configure')).toEqual([]);
+    await h.finish(t.id, implDone());
+    expect(calls('start')[0]).toMatchObject(started);
+    const review = { provider: 'claudeAgent', model: 'claude-opus-5-5', effort: { id: 'effort', value: 'medium' } };
+    expect(calls('start')[1]).toMatchObject(review);
+    await h.finish(t.id, reviewChanges());
+    expect(calls('configure')).toMatchObject([{ threadId: taskThread, provider: 'codex', options: [{ id: 'reasoningEffort', value: 'medium' }] }]);
+    expect(calls('send')[0]!.message.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+    await h.finish(t.id, implDone());
+    expect(calls('start')[2]).toMatchObject(review);
+    for (const r of calls('start').slice(1)) expect(r.message).not.toContain('Subagents (advisory)');
+    await h.finish(t.id, reviewPass());
+    patchTask(h.ctx, t.id, { agentSettings: { reviewerEffort: 'high' } });
+    await runAction(h.ctx, t.id, 'rerun-review', {});
+    expect(calls('start')[3]).toMatchObject({ ...review, effort: { id: 'effort', value: 'high' } });
+    expect(h.task(t.id).threadId).toBe(taskThread);
+  });
+
+  it('keeps branch, thread and worktree, preserving non-reasoning options and verifying an explicit reset', async () => {
+    const t = await humanReview();
+    const saved = h.fake.get(t.threadId!);
+    saved.options!.push({ id: 'serviceTier', value: 'default' });
+    patchTask(h.ctx, t.id, { agentSettings: { executorEffort: PROVIDER_DEFAULT } });
+    expect(calls('configure')).toHaveLength(0);
+    await runAction(h.ctx, t.id, 'request-changes', { text: 'Перепроверить' });
+    expect(h.task(t.id)).toMatchObject({ threadId: t.threadId, worktreePath: t.worktreePath, branch: t.branch });
+    const ops = h.fake.calls.filter((c) => ['start', 'configure', 'send'].includes(c.op));
+    expect(ops.map((c) => c.op)).toEqual(['start', 'configure', 'send']);
+    expect(saved.options).toEqual([{ id: 'serviceTier', value: 'default' }]);
+    expect(h.openRun(t.id)!.agentRun).toMatchObject({ action: 'configure', status: 'sent', confirmed: { effort: null } });
+    expect(JSON.stringify(h.openRun(t.id)!.agentRun)).not.toContain('serviceTier');
+    await h.finish(t.id, implDone());
+    saved.detail.model = 'gpt-5.5-mini';
+    await runAction(h.ctx, t.id, 'send-message', { text: 'more' });
+    expect(saved.detail.model).toBe('gpt-5.5-mini');
+    expect(calls('configure')).toHaveLength(1);
+    expect(h.openRun(t.id)!.agentRun).toMatchObject({ action: 'continue', confirmed: { model: 'gpt-5.5-mini' } });
+  });
+
+  it('can switch account before Request changes and send Resume and Retry fresh to the executor', async () => {
+    const t = await humanReview({ ...executor, ...reviewer });
+    patchTask(h.ctx, t.id, { agentSettings: { executorProvider: 'codex-work', executorEffort: 'medium' } });
+    await runAction(h.ctx, t.id, 'request-changes', { text: 'edit' });
+    expect(calls('configure')[0]).toMatchObject({ provider: 'codex-work', threadId: t.threadId });
+    await h.finish(t.id, 'pause', 'interrupted');
+    patchTask(h.ctx, t.id, { agentSettings: { executorEffort: 'high' } });
+    await runAction(h.ctx, t.id, 'resume', {});
+    expect(h.openRun(t.id)!.agentRun?.confirmed).toMatchObject({ effort: 'high', provider: 'codex-work' });
+    await h.finish(t.id, 'error', 'failed');
+    patchTask(h.ctx, t.id, { agentSettings: { executorProvider: null } });
+    await runAction(h.ctx, t.id, 'retry-fresh', {});
+    expect(calls('start')[1]).toMatchObject(started);
+    expect(h.task(t.id).threadId).not.toBe(t.threadId);
+    expect(h.task(t.id).branch).not.toBe(t.branch);
+  });
+
+  it('prepends one advisory block to override templates, and never delegates by default or on unsupported modes', async () => {
+    h = await setup({ board: { agentSettings: { ...executor, ...advice } } });
+    fs.mkdirSync(h.ctx.config.promptsOverrideDir, { recursive: true });
+    fs.writeFileSync(path.join(h.ctx.config.promptsOverrideDir, 'implement.md'), 'Custom: {{description}}\nKeep this final format');
+    const t = h.newTask({ title, description: 'Текст пользователя' });
+    await runAction(h.ctx, t.id, 'start', {});
+    const prompt = calls('start')[0]!.message;
+    for (const expected of ['at most 2', 'codex', 'gpt-5.5-mini', 'low', 'Review tests', 'Do not delegate recursively']) {
+      expect(prompt).toContain(expected);
+    }
+    expect(prompt.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+    expect(prompt.endsWith('Custom: Текст пользователя\nKeep this final format\n')).toBe(true);
+    for (const subagentMode of ['default', 'ask-off', 'off', 'managed'] as const) {
+      const other = h.newTask({ title, agentSettings: { subagentMode } });
+      await runAction(h.ctx, other.id, 'start', {});
+      const run = h.runsOf(other.id)[0]!;
+      if (subagentMode === 'off' || subagentMode === 'managed') expect(run.agentRun?.status).toBe('blocked');
+      if (subagentMode === 'ask-off') expect(run.promptText).toContain('work alone');
+      if (subagentMode === 'default') expect(run.promptText).not.toContain('Subagents');
+    }
+    expect(calls('start')).toHaveLength(3);
+    expect(calls('send')).toEqual([]);
+  });
+});
+
+describe('failures and recovery', () => {
+  it('blocks a missing account exactly once during Auto-run without changing the saved choice', async () => {
+    h = await setup({ board: { autoRun: true } });
+    const task = h.newTask({ title, agentSettings: { ...executor, executorProvider: 'codex-work' } });
+    const catalog = await h.fake.modelCatalog();
+    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValue({ ...catalog, providers: catalog.providers.filter((p) => p.id !== 'codex-work') });
+    await runAction(h.ctx, task.id, 'move-to-ready', {});
+    await h.engine.scheduler.run();
+    await h.tick();
+    await h.engine.scheduler.run();
+    expect(calls('start')).toHaveLength(0);
+    expect(h.runsOf(task.id)).toHaveLength(1);
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', agentSettings: { executorProvider: 'codex-work' } });
+    expect(h.runsOf(task.id)[0]?.agentRun).toMatchObject({ status: 'blocked', reason: expect.stringContaining('codex-work') });
+  });
+
+  it('refuses an incomplete catalog, incompatible effort or an old CLI without silently downgrading', async () => {
+    h = await setup();
+    const catalog = await h.fake.modelCatalog();
+    const read = vi.spyOn(h.fake, 'modelCatalog');
+    for (const settings of [executor, executor, { ...executor, executorModel: 'gpt-5.5-mini' },
+      { executorProvider: 'claudeAgent', executorModel: 'claude-haiku-5-5', executorEffort: 'medium' }]) {
+      const index = h.fake.threads.size;
+      const t = h.newTask({ title, agentSettings: settings });
+      if (t.number === 1) read.mockResolvedValueOnce({ providers: [], defaultProvider: null });
+      if (t.number === 2) read.mockResolvedValueOnce({ ...catalog, capabilities: { startOptions: false, configure: false, configureOptions: false } });
+      await runAction(h.ctx, t.id, 'start', {});
+      expect(h.runsOf(t.id)[0]!.agentRun?.status).toBe('blocked');
+      expect(h.fake.threads.size).toBe(index);
+    }
+    expect(calls('start')).toEqual([]);
+  });
+
+  it('never sends after a failed configure or unavailable flag, and Resume rechecks the settings', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });
+    h.fake.failNextConfigure = true;
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'feedback' });
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: task.threadId, worktreePath: task.worktreePath });
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('blocked');
+    const catalog = await h.fake.modelCatalog();
+    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValueOnce({ ...catalog, capabilities: { startOptions: true, configure: false, configureOptions: false } });
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(calls('configure')).toHaveLength(1);
+    expect(calls('send')).toHaveLength(0);
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(calls('configure')).toHaveLength(2);
+    expect(calls('send')).toHaveLength(1);
+    expect(h.openRun(task.id)!.agentRun?.confirmed?.effort).toBe('low');
+  });
+
+  it('blocks busy threads and races after configure without adopting an unrelated turn', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });
+    h.fake.externalRun(task.threadId!);
+    await runAction(h.ctx, task.id, 'send-message', { text: 'first' });
+    expect(calls('configure')).toEqual([]);
+    h.fake.finishRun(task.threadId!, 'finished');
+    const configure = h.fake.configureThread.bind(h.fake);
+    vi.spyOn(h.fake, 'configureThread').mockImplementationOnce(async (id, target) => {
+      const result = await configure(id, target);
+      h.fake.externalRun(id);
+      return result;
+    });
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(calls('send')).toEqual([]);
+    expect(h.task(task.id).stage).toBe('failed');
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('blocked');
+  });
+
+  it('rejects a failed effort reset and incompatible cross-model changes with extra options', async () => {
+    const task = await humanReview();
+    const current = await h.fake.threadSelection(task.threadId!);
+    vi.spyOn(h.fake, 'configureThread').mockResolvedValueOnce(current);
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: PROVIDER_DEFAULT } });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'first' });
+    expect(h.task(task.id).lastMessage).toContain('did not confirm');
+    h.fake.get(task.threadId!).options!.push({ id: 'serviceTier', value: 'priority' });
+    patchTask(h.ctx, task.id, { agentSettings: { executorModel: 'gpt-5.5-mini' } });
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(h.task(task.id).lastMessage).toContain('Other thread options');
+    expect(calls('send')).toEqual([]);
+  });
+
+  it('will not auto-approve a reviewer whose account vanished or whose reported selection differs', async () => {
+    h = await setup({ board: { agentSettings: { ...executor, ...reviewer }, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    const catalog = await h.fake.modelCatalog();
+    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValueOnce({ ...catalog, providers: [] });
+    await h.finish(task.id, implDone());
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(calls('start')).toHaveLength(1);
+    vi.spyOn(h.fake, 'threadSelection').mockResolvedValueOnce({ provider: 'wrong', model: 'unknown', options: [] });
+    await runAction(h.ctx, task.id, 'rerun-review', {});
+    await h.finish(task.id, reviewPass(1));
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(h.runsOf(task.id).at(-1)).toMatchObject({ status: 'failed', agentRun: { mismatch: true } });
+    patchTask(h.ctx, task.id, { agentSettings: { skipAiReview: true } });
+    await expect(runAction(h.ctx, task.id, 'rerun-review', {})).rejects.toMatchObject({ status: 409 });
+    await patchBoard(h.ctx, h.board.id, { aiReview: false });
+    patchTask(h.ctx, task.id, { agentSettings: { skipAiReview: false } });
+    await expect(runAction(h.ctx, task.id, 'rerun-review', {})).rejects.toMatchObject({ status: 409 });
+    expect(calls('start')).toHaveLength(2);
+  });
+
+  it('recovers a timed-out first launch and send exactly once and detects a different manual turn', async () => {
+    h = await setup({ board: { aiReview: false, agentSettings: executor } });
+    const task = h.newTask({ title });
+    h.fake.failNextStart = { afterCreate: true };
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    h.fake.failNextSend = { afterSend: true };
+    await runAction(h.ctx, task.id, 'send-message', { text: 'more' });
+    expect(h.openRun(task.id)?.agentRun?.status).toBe('sent');
+    await h.finish(task.id, implDone());
+    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (threadId) => {
+      h.fake.externalRun(threadId);
+      throw new T3CliError({ code: 'ETIMEDOUT', timedOut: true, message: 'timed out' });
+    });
+    await runAction(h.ctx, task.id, 'send-message', { text: 'unknown delivery' });
+    await h.tick();
+    expect(h.task(task.id).stage).toBe('failed');
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('uncertain');
+    expect(calls('start')).toHaveLength(1);
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it('recovers a crash during configuration without sending or claiming a manual turn', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });
+    applyTransition(h.db, task.id, { type: 'user.request_changes' }, {
+      also: (tx) => insertRun(tx, {
+        boardId: h.board.id, taskId: task.id, kind: 'changes', threadRole: 'task',
+        threadId: task.threadId!, baselineRunId: task.lastT3RunId, promptText: 'changes',
+      }),
+    });
+    const run = h.openRun(task.id)!;
+    h.db.update(runs).set({ agentRun: { ...run.agentRun!, status: 'prepared' } }).where(eq(runs.id, run.id)).run();
+    h.fake.externalRun(task.threadId!);
+    await h.tick();
+    await h.tick();
+    expect(calls('send')).toHaveLength(0);
+    expect(h.task(task.id).stage).toBe('failed');
+    expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ status: 'blocked', requested: { effort: 'low' } });
+  });
+});

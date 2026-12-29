@@ -1,5 +1,5 @@
 // Keep discovery, wire-format parsing and argv generation independent of the task engine.
-import { CatalogId, type AgentSelection, type T3ModelCatalogView, type T3ModelView } from '@t3-orchestra/shared';
+import { CatalogId, checkAgent, type AgentField, type AgentSelection, type ResolvedAgent, type T3ModelCatalogView, type T3ModelView } from '@t3-orchestra/shared';
 
 type Capabilities = NonNullable<T3ModelCatalogView['capabilities']>;
 export interface ModelOption {
@@ -87,4 +87,38 @@ export function verifySelection(expected: ThreadSelection, actual: ThreadSelecti
     !expected.options.every((o) => actual.options.some((a) => a.id === o.id && a.value === o.value))) {
     throw new Error('T3 did not confirm the exact model and options. Check the thread in T3 Code before trying again.');
   }
+}
+
+/** Change only the requested fields. Configure replaces the entire selection, including options. */
+export function nextThreadSelection(
+  current: ThreadSelection,
+  requested: ResolvedAgent,
+  changes: AgentField[],
+  catalog: T3ModelCatalogView,
+): ThreadSelection {
+  const changeAccount = changes.includes('provider');
+  const changeModel = changeAccount || changes.includes('model');
+  if (changeAccount && !requested.provider && !requested.model) {
+    throw new Error('T3 does not report the project default for this thread. Pick an account to switch, or keep the thread selection.');
+  }
+  const prior = catalog.providers.find((p) => p.id === current.provider)?.models.find((m) => m.slug === current.model);
+  const level = observedSelection(current, prior?.effort?.id);
+  const target = {
+    ...requested,
+    provider: changeAccount ? requested.provider : current.provider,
+    model: changeModel ? requested.model : current.model,
+    effort: changes.includes('effort') || requested.explicit.includes('effort') ? requested.effort : level.effort ?? null,
+  };
+  const { provider, model, effort, effortKey, error } = checkAgent(target, catalog, 'configure');
+  if (error || !provider || !model) throw new Error(error ?? 'Select an account and model to configure the thread.');
+  // Never carry a speed, permission or custom setting to a different account or silently drop it.
+  const options = current.options.filter((o) => o.id !== level.effortKey);
+  if (options.length && (provider !== current.provider || model !== current.model)) {
+    throw new Error('Other thread options are active. Select the desired model in T3 first so those options are preserved.');
+  }
+  if (effort && effortKey) options.push({ id: effortKey, value: effort });
+  if (options.length && !catalog.capabilities?.configureOptions) {
+    throw new Error('This T3 CLI cannot preserve thread options. Update T3 Code before sending.');
+  }
+  return { provider, model, options };
 }

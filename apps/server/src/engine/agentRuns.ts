@@ -1,0 +1,143 @@
+// Capture the request in the run transaction. Subsequent I/O uses that snapshot, never live board fields.
+import {
+  checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, subagentIssue, threadStatusGroup,
+  type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
+} from '@t3-orchestra/shared';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { boards, runs, tasks, type RunRow } from '../db/schema.ts';
+import { nextThreadSelection, observedSelection, verifySelection } from '../t3/agentOptions.ts';
+import type { StartThreadOptions, ThreadDetail } from '../t3/T3Client.ts';
+import type { DbOrTx, EngineContext } from './context.ts';
+
+function executorPrompt(prompt: string, s: ResolvedSubagents): string {
+  if (s.mode !== 'instruction' && s.mode !== 'ask-off') return prompt;
+  const request = s.mode === 'ask-off'
+    ? 'Please work alone. Do not use native subagents or T3 delegation.'
+    : [
+        s.maxSubagents ? `Use at most ${s.maxSubagents} subagents total this turn (native and T3 combined).` : 'Use subagents only if helpful.',
+        'Do not delegate recursively.',
+        s.provider && `Preferred instance: ${s.provider}.`,
+        s.model && `Preferred model: ${s.model}.`,
+        s.effort && `Reasoning: ${s.effort}.`,
+        s.roles && `Roles: ${s.roles}`,
+        'If unavailable, work alone.',
+      ].filter(Boolean).join(' ');
+  // Apply once after rendering (including user templates), leaving the response contract at the end.
+  return `Subagents (advisory): ${request}\n\n${prompt}`;
+}
+
+export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
+  if (!row.taskId || row.external || (row.threadRole !== 'task' && row.threadRole !== 'review')) return;
+  const board = tx.select().from(boards).where(eq(boards.id, row.boardId)).get()!;
+  const task = tx.select().from(tasks).where(eq(tasks.id, row.taskId)).get()!;
+  const requested = resolveAgentSettings(board, task, row.threadRole);
+  const subagents = row.threadRole === 'task' ? resolveSubagents(board, task) : undefined;
+  const previous = row.threadId ? tx.select({ agentRun: runs.agentRun }).from(runs)
+    .where(and(eq(runs.threadId, row.threadId), eq(runs.taskId, task.id), eq(runs.threadRole, row.threadRole),
+      sql`json_extract(${runs.agentRun}, '$.status') = 'sent'`))
+    .orderBy(desc(runs.startedAt), desc(sql`rowid`)).limit(1).get()?.agentRun : null;
+  const changes = row.threadId ? continuationChanges(requested, previous) : [];
+  const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
+  row.agentRun = { requested, subagents, changes, action, status: 'requested' };
+  if (row.launch) row.launch = { ...row.launch, provider: requested.provider, model: requested.model };
+  if (subagents) row.promptText = executorPrompt(row.promptText, subagents);
+}
+
+export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>) {
+  if (!run.agentRun) return;
+  run.agentRun = { ...run.agentRun, ...patch };
+  ctx.db.update(runs).set({ agentRun: run.agentRun }).where(eq(runs.id, run.id)).run();
+}
+
+function observedPair(thread: ThreadDetail): AgentSelection | undefined {
+  if (!thread.model || !thread.providerInstanceId) return;
+  return { provider: thread.providerInstanceId, model: thread.model };
+}
+
+async function idleThread(ctx: EngineContext, run: RunRow): Promise<ThreadDetail> {
+  const { thread } = await ctx.t3.show(run.threadId!, { messages: 1 });
+  if (thread.activeRunId || thread.latestRunId !== run.baselineRunId || !isFinishedGroup(threadStatusGroup(thread))) {
+    throw new Error('The thread is busy, waiting for input or changed in T3. Check it in T3 before sending again.');
+  }
+  return thread;
+}
+
+async function freshCatalog(ctx: EngineContext): Promise<T3ModelCatalogView> {
+  try {
+    return await ctx.t3.modelCatalog(true);
+  } catch {
+    throw new Error('Could not verify the current T3 catalog. Reconnect, refresh the models and try again.');
+  }
+}
+
+/** Validate before any mutating CLI call. Configuration failure must never enter send recovery. */
+export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<Partial<StartThreadOptions>> {
+  const snapshot = run.agentRun;
+  if (!snapshot) return {};
+  const { requested, action, changes, subagents } = snapshot;
+  const checkChildren = subagents?.mode === 'instruction' && (subagents.provider || subagents.model || subagents.effort);
+  const catalog = !requested.legacy || action === 'configure' || checkChildren ? await freshCatalog(ctx) : undefined;
+  if (subagents) {
+    const error = subagentIssue(subagents, catalog);
+    if (error) throw new Error(error);
+  }
+  const selection = requested.legacy
+    ? { provider: requested.provider, model: requested.model }
+    : checkAgent(requested, catalog, action === 'continue' ? 'instruction' : action);
+  if ('error' in selection && selection.error) throw new Error(selection.error);
+  recordAgentRun(ctx, run, { status: 'prepared' });
+
+  if (action === 'start') {
+    const sent: AgentSelection = selection;
+    recordAgentRun(ctx, run, { status: 'sending', sent });
+    return {
+      provider: sent.provider, model: sent.model,
+      ...(sent.effort && sent.effortKey && { effort: { id: sent.effortKey, value: sent.effort } }),
+    };
+  }
+
+  if (action === 'configure') {
+    if (!catalog?.capabilities?.configure) throw new Error('Cannot verify thread configure support. Update T3 Code before sending.');
+    await idleThread(ctx, run);
+    const current = await ctx.t3.threadSelection(run.threadId!);
+    const target = nextThreadSelection(current, requested, changes!, catalog);
+    const key = catalog.providers.find((p) => p.id === target.provider)?.models.find((m) => m.slug === target.model)?.effort?.id;
+    const applied = await ctx.t3.configureThread(run.threadId!, target);
+    verifySelection(target, applied);
+    recordAgentRun(ctx, run, { sent: observedSelection(target, key), confirmed: observedSelection(applied, key) });
+    const latest = await idleThread(ctx, run);
+    if ((latest.providerInstanceId && latest.providerInstanceId !== target.provider) || (latest.model && latest.model !== target.model)) {
+      throw new Error('The selection changed in T3 before send. Check the thread and try again.');
+    }
+  } else if (!requested.legacy || checkChildren) {
+    const current = await idleThread(ctx, run);
+    recordAgentRun(ctx, run, { confirmed: observedPair(current) });
+  }
+  recordAgentRun(ctx, run, { status: 'sending' });
+  return {};
+}
+
+/** A read after a new thread starts is evidence only. Losing it must never trigger a second launch. */
+export async function confirmStart(ctx: EngineContext, run: RunRow, threadId: string, detail: ThreadDetail | null) {
+  if (!run.agentRun) return;
+  const { sent, requested } = run.agentRun;
+  let confirmed = detail ? observedPair(detail) : undefined;
+  if (!requested.legacy) {
+    try {
+      if ((await ctx.t3.modelCatalog()).capabilities?.configure) {
+        confirmed = observedSelection(await ctx.t3.threadSelection(threadId), sent?.effortKey);
+      }
+    } catch {
+      // Older clients may expose only the provider/model from show.
+    }
+  }
+  const mismatch = !!confirmed && !!sent && (
+    (!!sent.provider && confirmed.provider !== sent.provider) ||
+    (!!sent.model && confirmed.model !== sent.model) ||
+    (!!sent.effort && confirmed.effort !== undefined && confirmed.effort !== sent.effort)
+  );
+  recordAgentRun(ctx, run, {
+    status: 'sent', confirmed,
+    ...(mismatch && { mismatch, reason: 'The settings reported by T3 differ from the request. Check the thread before continuing.' }),
+  });
+}

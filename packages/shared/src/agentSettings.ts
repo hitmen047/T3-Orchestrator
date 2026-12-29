@@ -136,6 +136,8 @@ export interface AgentRunSnapshot {
   action: 'start' | 'configure' | 'continue';
   changes?: AgentField[];
   status: 'requested' | 'prepared' | 'sending' | 'sent' | 'blocked' | 'uncertain';
+  /** A confirmed discrepancy is different from an unavailable read-back. */
+  mismatch?: boolean;
   sent?: AgentSelection;
   confirmed?: AgentSelection;
   reason?: string;

@@ -404,6 +404,17 @@ export class Reconciler {
     const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
     const lastMessage = texts.at(-1) ?? null;
 
+    if (run.agentRun?.mismatch) {
+      const reason = run.agentRun.reason!;
+      const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'failed', error: reason });
+      const r = transition(ctx, task.id, { type: 'run.start_failed' }, {
+        runId: run.id, actor: 'reconciler', patch: { lastMessage: reason }, also: finish,
+      });
+      if (!r.ok) finish(ctx.db);
+      else notifyFailed(ctx, r.task, run.id, 'T3 settings mismatch');
+      return;
+    }
+
     if (bad) {
       const status = BAD_TO_RUN_STATUS[thread.status] ?? 'failed';
       const r = transition(ctx, task.id, { type: 'run.failed', status: thread.status as FailedRunStatus }, {
@@ -550,6 +561,7 @@ export class Reconciler {
       else await this.afterHumanReview(r.task, run.id, 'AI review failed');
     };
 
+    if (run.agentRun?.mismatch) return failReview('failed', run.agentRun.reason!, null);
     if (bad) return failReview(BAD_TO_RUN_STATUS[thread.status] ?? 'failed', `review run ended ${thread.status}`, null);
     const parsed = parseReviewResult(texts);
     if (!parsed.ok) return failReview('completed', parsed.errors.join('; '), parsed.raw);

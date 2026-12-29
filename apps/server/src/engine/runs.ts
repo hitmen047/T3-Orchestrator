@@ -6,7 +6,7 @@
 //   3. call T3 (start or send),
 //   4. link the thread / mark the run active, or recover (marker lookup / latestRunId check).
 // A crash between 2 and 4 leaves a `starting` run that recoverStartingRun() resolves on boot.
-import { ImplementResult, runOrdinal, type RunKind, type TaskEvent, type ThreadRole } from '@t3-orchestra/shared';
+import { ImplementResult, resolveAgentSettings, runOrdinal, type RunKind, type TaskEvent, type ThreadRole } from '@t3-orchestra/shared';
 import { and, asc, eq, ne } from 'drizzle-orm';
 import {
   boards,
@@ -28,7 +28,7 @@ import {
 } from '../db/schema.ts';
 import { latestSpecRound, specRoundRows, specText } from '../db/views.ts';
 import { childLog } from '../log.ts';
-import { isNotFound, T3CliError, type ThreadDetail } from '../t3/T3Client.ts';
+import { isNotFound, T3CliError, type StartThreadOptions, type ThreadDetail } from '../t3/T3Client.ts';
 import { errorMessage, newId, nowIso, reviewMarker, taskBranchName, taskMarker } from '../util.ts';
 import { emitSecurityAudit } from '../security/service.ts';
 import { emitKnowledgeBuild, emitKnowledgeChanged, knowledgeFor } from '../knowledge/service.ts';
@@ -36,6 +36,7 @@ import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsi
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
+import { captureAgentRun, confirmStart, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
 
 const log = childLog('runs');
 
@@ -88,6 +89,7 @@ export function insertRun(tx: DbOrTx, r: NewRun): RunRow {
     startedAt: nowIso(),
     finishedAt: null,
   };
+  captureAgentRun(tx, row);
   tx.insert(runs).values(row).run();
   addEvent(tx, { boardId: r.boardId, taskId: r.taskId, planId: r.planId, runId: row.id, type: 'run_created', payload: { kind: r.kind, round: r.round ?? null, role: r.threadRole } });
   return row;
@@ -104,13 +106,25 @@ function getRun(ctx: EngineContext, id: string): RunRow {
 // ---------------------------------------------------------------------------
 
 export async function launchRun(ctx: EngineContext, runId: string): Promise<void> {
+  if (launching.has(runId)) return;
   launching.add(runId);
   try {
     const run = getRun(ctx, runId);
     if (run.status !== 'starting') return;
+    // A previous attempt may already have reached T3. Only the reconciler may resolve it.
+    if (run.agentRun && run.agentRun.status !== 'requested') return;
+    let options: Partial<StartThreadOptions>;
+    try {
+      options = await prepareAgentRun(ctx, run);
+    } catch (err) {
+      const message = `Agent settings blocked this run. ${errorMessage(err)} No message was sent.`;
+      recordAgentRun(ctx, run, { status: 'blocked', reason: message });
+      failRunStart(ctx, run, message);
+      return;
+    }
     if (run.launch && !run.threadId) {
       try {
-        const res = await ctx.t3.startThread({ ...run.launch, message: run.promptText });
+        const res = await ctx.t3.startThread({ ...run.launch, ...options, message: run.promptText });
         await linkThread(ctx, run, res.threadId, res.runId ?? null, res.link ?? null);
       } catch (err) {
         log.warn({ runId, err: errorMessage(err) }, 'thread start failed; looking for the marker');
@@ -141,6 +155,13 @@ export async function recoverStartingRun(ctx: EngineContext, run: RunRow): Promi
   if (launching.has(run.id)) return;
   launching.add(run.id);
   try {
+    const state = run.agentRun?.status;
+    if (state === 'prepared' || state === 'blocked' || (state === 'requested' && run.threadId)) {
+      const reason = run.agentRun?.reason ?? 'Interrupted before delivery. Check the thread settings in T3 before trying again.';
+      recordAgentRun(ctx, run, { status: 'blocked', reason });
+      failRunStart(ctx, run, reason);
+      return;
+    }
     if (run.launch && !run.threadId) await recoverStart(ctx, run, null);
     else if (run.threadId) await recoverSend(ctx, run, null);
     else failRunStart(ctx, run, 'run has neither a launch spec nor a thread');
@@ -188,13 +209,18 @@ async function recoverStart(ctx: EngineContext, run: RunRow, err: unknown): Prom
 
 async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promise<void> {
   try {
-    const { thread } = await ctx.t3.show(run.threadId!, { messages: 1 });
+    const protectedSend = run.agentRun && (!run.agentRun.requested.legacy || run.agentRun.action === 'configure');
+    const { thread, messages } = await ctx.t3.show(run.threadId!, { messages: protectedSend ? 50 : 1 });
     if (thread.latestRunId && thread.latestRunId !== run.baselineRunId) {
+      if (protectedSend && !messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' && m.text.trim() === run.promptText.trim())) {
+        failRunStart(ctx, run, 'Another turn appeared in T3. Delivery is unconfirmed. Check the thread before sending again.');
+        return;
+      }
       log.info({ runId: run.id }, 'send went through after all (latestRunId moved)');
       markActive(ctx, run, thread.latestRunId);
       return;
     }
-    if (err === null && ['queued', 'starting', 'preparing', 'running', 'waiting'].includes(thread.status)) {
+    if (!protectedSend && err === null && ['queued', 'starting', 'preparing', 'running', 'waiting'].includes(thread.status)) {
       // Busy thread: a queued message only moves latestRunId once it starts. Wait.
       markActive(ctx, run, null);
       return;
@@ -214,17 +240,17 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
 }
 
 async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3RunId: string | null, link: string | null) {
-  ctx.db.update(runs).set({ threadId, t3RunId, threadLink: link, status: 'active', error: null }).where(eq(runs.id, run.id)).run();
   let detail: ThreadDetail | null = null;
   try {
     detail = (await ctx.t3.show(threadId, { messages: 1 })).thread;
   } catch (err) {
     log.warn({ runId: run.id, err: errorMessage(err) }, 'show after start failed');
   }
+  await confirmStart(ctx, run, threadId, detail);
   const threadLink = detail?.link ?? link;
   ctx.db
     .update(runs)
-    .set({ threadLink, startItemCount: detail?.itemCount ?? null, t3RunId: t3RunId ?? detail?.latestRunId ?? null })
+    .set({ threadId, status: 'active', error: null, threadLink, startItemCount: detail?.itemCount ?? null, t3RunId: t3RunId ?? detail?.latestRunId ?? null })
     .where(eq(runs.id, run.id))
     .run();
   if (detail) recordBoardFacts(ctx, run.boardId, detail);
@@ -286,6 +312,7 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
 }
 
 function markActive(ctx: EngineContext, run: RunRow, t3RunId: string | null) {
+  recordAgentRun(ctx, run, { status: 'sent' });
   ctx.db.update(runs).set({ status: 'active', t3RunId, error: null }).where(eq(runs.id, run.id)).run();
   if (run.taskId) {
     ctx.db.update(tasks).set({ lastActivityAt: nowIso(), updatedAt: nowIso() }).where(eq(tasks.id, run.taskId)).run();
@@ -394,6 +421,9 @@ export function failKnowledgeRun(ctx: EngineContext, run: RunRow, finish: (tx: D
 }
 
 function failRunStart(ctx: EngineContext, run: RunRow, message: string) {
+  if (run.agentRun && run.agentRun.status !== 'blocked') {
+    recordAgentRun(ctx, run, { status: 'uncertain', reason: `${message} Check T3 before retrying.` });
+  }
   log.warn({ runId: run.id, message }, 'run could not be started');
   const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'failed', error: message });
   if (run.threadRole === 'insight') return failInsightAnswer(ctx, run, finish, `The agent could not be started: ${message}`, false);
@@ -419,7 +449,7 @@ function failRunStart(ctx: EngineContext, run: RunRow, message: string) {
     runId: run.id,
     actor: 'system',
     payload: { error: message },
-    patch: { lastMessage: message },
+    patch: { lastMessage: message, reviewScore: null, reviewScoreReason: null },
     also: finish,
   });
   if (!r.ok) {
@@ -468,10 +498,8 @@ export function modelFor(board: BoardRow, task: TaskRow | null, role: ThreadRole
   if (role === 'plan' || role === 'insight' || role === 'ideas' || role === 'import' || role === 'security' || role === 'knowledge') {
     return { provider: board.defaultProvider, model: plannerModel || board.plannerModel || board.defaultModel };
   }
-  if (role === 'review') return { provider: board.defaultProvider, model: board.reviewerModel || board.defaultModel };
-  const provider = task?.providerOverride || board.defaultProvider;
-  // The board's model belongs to the board's provider: a task moved to another one runs that provider's default.
-  return { provider, model: task?.modelOverride || (provider === board.defaultProvider ? board.defaultModel : null) };
+  const { provider, model } = resolveAgentSettings(board, task, role);
+  return { provider, model };
 }
 
 function depsForPrompt(ctx: EngineContext, task: TaskRow) {
@@ -722,6 +750,7 @@ export async function rerunReview(ctx: EngineContext, taskId: string): Promise<T
   const task = ctx.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
   if (!task) throw new AppError('NOT_FOUND', 'task not found', 404);
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
+  if (!board.aiReview || task.skipAiReview) throw new AppError('ILLEGAL_TRANSITION', 'AI review is disabled for this task.', 409);
   let runId = '';
   const spec = reviewRunFor(ctx, board, task);
   const r = transition(ctx, taskId, { type: 'user.rerun_review' }, {
