@@ -52,7 +52,7 @@ export class CliT3Client implements T3Client {
   private launcher: Launcher | null = null;
   private launcherError: string | null = null;
   private catalog: { at: number; value: Promise<T3ModelCatalogView> } | null = null;
-  private agentModels: { at: number; key: string; value: Promise<T3ModelCatalogView> } | null = null;
+  private agentModels: { at: number; key: string; value: Promise<T3ModelCatalogView>; result?: T3ModelCatalogView } | null = null;
   private shell: { at: number; value: Promise<unknown> } | null = null;
 
   constructor(private readonly opts: CliT3ClientOptions) {}
@@ -322,22 +322,25 @@ export class CliT3Client implements T3Client {
     const cached = this.agentModels;
     if (!refresh && cached && Date.now() - cached.at < CATALOG_TTL_MS) {
       if (cached.key === key) return cached.value;
-      const result = await cached.value;
-      // Most changes just select a visible model. Avoid issuing a session on each click.
-      const covers = searches.every((id) => result.providers.some((p) => p.models.some((m) => m.slug === id)) &&
-        result.providers.every((p) => !p.omittedModels || p.models.some((m) => m.slug === id)));
-      if (covers && this.agentModels === cached) return result;
+      // Only an identical lookup should wait for a pending request. A shortlist search
+      // can fail independently of the exact model the user has just picked.
+      const result = cached.result;
+      if (result && searches.every((id) => result.providers.some((p) => p.models.some((m) => m.slug === id)) &&
+        result.providers.every((p) => !p.omittedModels || p.models.some((m) => m.slug === id)))) return result;
     }
     // A T3 update can replace a Windows shim while the Orchestra server stays open.
     this.launcher = null;
     const source = this.withSession(['orchestration:read'], (origin, token) => readAgentCatalog(origin, token, searches), 'mcp');
     const value = Promise.all([source, this.capabilities()]).then(([catalog, capabilities]) => ({ ...catalog, capabilities }));
-    const entry = { at: Date.now(), key, value };
+    const entry: NonNullable<typeof this.agentModels> = { at: Date.now(), key, value };
     this.agentModels = entry;
-    value.catch(() => {
+    try {
+      entry.result = await value;
+      return entry.result;
+    } catch (error) {
       if (this.agentModels === entry) this.agentModels = null;
-    });
-    return value;
+      throw error;
+    }
   }
 
   /** Original provider picker and legacy partial selections. */

@@ -1,4 +1,5 @@
 // Keep discovery, wire-format parsing and argv generation independent of the task engine.
+import { stripVTControlCharacters } from 'node:util';
 import { CatalogId, checkAgent, continuationIssue, type AgentField, type AgentSelection, type ResolvedAgent, type T3ModelCatalogView, type T3ModelView } from '@t3-orchestra/shared';
 
 type Capabilities = NonNullable<T3ModelCatalogView['capabilities']>;
@@ -16,9 +17,13 @@ export interface ThreadSelection {
 const record = (raw: unknown) => raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
 const validId = (v: unknown): v is string => typeof v === 'string' && v === v.trim() && CatalogId.safeParse(v).success;
 const optionId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z][a-zA-Z0-9._:-]{0,79}$/.test(id);
-const isEffort = (id: string) => id === 'reasoningEffort' || id === 'effort' || id === 'thought_level';
+const isEffort = (id: string) => id === 'reasoningEffort' || id === 'reasoning_effort' || id === 'effort' || id === 'thought_level';
 
 export function cliCapabilities(start: string | null, configure: string | null, thread: string | null): Capabilities {
+  // T3 can color individual flags even in a pipe when the parent terminal forces color.
+  if (start) start = stripVTControlCharacters(start);
+  if (configure) configure = stripVTControlCharacters(configure);
+  if (thread) thread = stripVTControlCharacters(thread);
   const has = (help: string, flag: string) => new RegExp(`^\\s*--${flag}(?:\\s|$)`, 'm').test(help);
   const readable = (help: string | null, command: string): help is string =>
     !!help && help.includes(`thread ${command}`) && has(help, 'json');

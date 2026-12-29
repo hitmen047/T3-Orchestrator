@@ -14,6 +14,9 @@ it('keeps only advertised levels of one known reasoning control', () => {
   const speed = { id: 'serviceTier', values: ['fast'] };
   expect(modelEffort([speed, reasoning])).toEqual({ id: 'reasoningEffort', values: ['high', 'xtra'] });
   expect(modelEffort([speed])).toBeUndefined();
+  const snakeCase = { id: 'reasoning_effort', values: ['medium', 'high'] };
+  expect(modelEffort([snakeCase])).toEqual(snakeCase);
+  expect(modelEffort([snakeCase, reasoning])).toBeUndefined();
   expect(modelEffort([{ ...reasoning, id: 'custom-option' }])).toBeUndefined();
   expect(modelEffort([reasoning, { ...reasoning, id: 'effort' }])).toBeUndefined();
 });
@@ -28,6 +31,20 @@ it('distinguishes missing flags, missing commands and unknown capabilities', () 
   expect(cliCapabilities(help.replace('--model', '--other') + '--option string', null, null)).toMatchObject({
     startSelection: false, startOptions: false,
   });
+});
+
+it('detects colored T3 flags without treating examples or missing flags as support', () => {
+  const help = (command: string, flags: string[]) => [
+    '  \x1b[36mt3 thread ' + command + ' [flags]\x1b[0m',
+    ...flags.map((flag) => '  \x1b[32m--' + flag + '\x1b[0m \x1b[2mstring\x1b[0m'),
+    '  Example: t3 thread start --option reasoningEffort=high',
+  ].join('\r\n');
+  const flags = ['provider', 'model', 'json'];
+  const start = help('start', [...flags, 'option']);
+  expect(cliCapabilities(start, help('configure', flags), null)).toEqual({
+    startSelection: true, startOptions: true, configure: true, configureOptions: false,
+  });
+  expect(cliCapabilities(start, null, '  \x1b[32mstart\x1b[0m  Start')).toMatchObject({ configure: false });
 });
 
 it('rejects ambiguous option data and detects a failed reset', () => {
@@ -58,7 +75,7 @@ const args = process.argv.slice(2);
 const text = fs.readFileSync(0, 'utf8');
 const arg = (flag) => args[args.indexOf(flag) + 1];
 if (args.includes('--help')) {
-  console.log('t3 thread ' + args[1] + '\n  --provider string\n  --model string\n  --option string\n  --json');
+  console.log('t3 thread ' + args[1] + '\n  --provider string\n  --model string\n  \x1b[32m--option\x1b[0m string\n  --json');
   process.exit(0);
 }
 fs.appendFileSync(file('calls'), JSON.stringify({ args, text }) + '\n');
@@ -109,13 +126,17 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     expect(client.getLauncher()?.kind).toBe('direct');
   });
 
-  async function mockRuntime() {
+  async function mockRuntime(failedSearch?: string) {
     let fail = false;
-    const { origin, requests } = await serve(({ id }, res) => {
-      if (fail) return res.writeHead(403).end('private details');
+    const { origin, requests } = await serve(({ id, params }, res) => {
+      if (fail || (failedSearch && params?.arguments.search === failedSearch)) return res.writeHead(403).end('private details');
       const providers = ['codex-work', 'codex'].map((providerInstanceId) => ({
         providerInstanceId, canRunChildTask: true, constraints: [], models: [
           { id: 'gpt-5.5', options: [{ id: 'reasoningEffort', values: ['high', 'medium'] }] },
+          { id: 'gpt-6.3-astra', options: [
+            { id: 'reasoningEffort', values: providerInstanceId === 'codex' ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] : ['medium'] },
+            { id: 'serviceTier', values: ['fast'] },
+          ] },
         ],
       }));
       res.setHeader('Content-Type', 'application/json');
@@ -126,11 +147,29 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     return { requests, reject: () => { fail = true; } };
   }
 
+  it('isolates the selected model from a concurrent failed shortlist search', async () => {
+    await mockRuntime('gpt');
+    const [optional, exact, repeated] = await Promise.allSettled([
+      client.agentCatalog(false, ['gpt']),
+      client.agentCatalog(false, ['gpt-6.3-astra']),
+      client.agentCatalog(false, ['gpt-6.3-astra']),
+    ]);
+    expect(optional.status).toBe('rejected');
+    expect(exact).toMatchObject({ status: 'fulfilled', value: { capabilities: { startOptions: true } } });
+    expect(repeated).toEqual(exact);
+    expect(calls().filter((c) => c.args[2] === 'issue')).toHaveLength(2);
+    expect(calls().filter((c) => c.args[2] === 'revoke')).toHaveLength(2);
+  });
+
   it('uses a short-lived read-only CLI session for the public catalog and revokes it even after errors', async () => {
     const runtime = await mockRuntime();
     const catalog = await client.agentCatalog(false, ['gpt-5.5']);
     expect(catalog.capabilities?.startOptions).toBe(true);
     expect(catalog.providers).toHaveLength(2);
+    expect(catalog.providers.map((p) => p.models.find((m) => m.slug === 'gpt-6.3-astra')?.effort)).toEqual([
+      { id: 'reasoningEffort', values: ['medium'] },
+      { id: 'reasoningEffort', values: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
+    ]);
     expect(await client.agentCatalog(false, ['gpt-5.5'])).toBe(catalog);
     expect(await client.agentCatalog(false, [])).toBe(catalog);
     expect(runtime.requests.map((r) => r.body?.method)).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
