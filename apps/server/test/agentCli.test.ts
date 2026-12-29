@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../src/http/app.ts';
 import { CliT3Client } from '../src/t3/CliT3Client.ts';
 import { normalizeModelCatalog } from '../src/t3/T3Client.ts';
 import { cliCapabilities, modelEffort, parseThreadSelection, selectionArgs, verifySelection } from '../src/t3/agentOptions.ts';
 import { buildArgs, type Launcher } from '../src/t3/launcher.ts';
+import { implDone, setup } from './harness.ts';
 
 const descriptor = {
   type: 'select', id: 'reasoningEffort',
@@ -83,6 +85,16 @@ if (args.includes('--provider')) {
   if (!fs.existsSync(file('stuck'))) fs.writeFileSync(file('selection'), JSON.stringify({ instanceId: arg('--provider'), model: arg('--model'), options }));
 }
 if (args[1] === 'configure') console.log(fs.readFileSync(file('selection'), 'utf8'));
+else if (args[1] === 'show') {
+  const selection = JSON.parse(fs.readFileSync(file('selection'), 'utf8'));
+  const thread = {
+    threadId: 'mcp:abc', latestRunId: 'r1', runCount: 1, itemCount: 2, status: 'completed',
+    providerInstanceId: selection.instanceId, model: selection.model,
+    branch: 'feature/1', worktreePath: file('test worktree'),
+  };
+  const messages = [{ role: 'assistant', runId: 'r1', text: fs.readFileSync(file('result'), 'utf8') }];
+  console.log(JSON.stringify({ thread, messages }));
+}
 else if (args[1] === 'send') console.log(JSON.stringify({ runId: 'r2' }));
 else if (args[1] === 'start') console.log(JSON.stringify({ threadId: 'mcp:abc', runId: 'r1' }));
 else process.exit(2);
@@ -90,16 +102,22 @@ else process.exit(2);
 
 describe('installed CLI launcher contract with a disposable replacement', () => {
   let dir: string;
+  let client: CliT3Client;
+  const calls = () => fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').map((s) =>
+    JSON.parse(s) as { args: string[]; text: string });
   afterEach(() => fs.rmSync(dir, { force: true, recursive: true, maxRetries: 3 }));
 
-  it('passes the first turn once, verifies configure and uses stdin for every prompt', async () => {
+  beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'оркестр cli '));
     const script = path.join(dir, 'test cli.mjs');
     fs.writeFileSync(script, fixture, { mode: 0o755 });
     const shim = path.join(dir, 't3.cmd');
     fs.writeFileSync(shim, `@"echo" off\r\n"${process.execPath}" "${script}" %*\r\n`);
-    const client = new CliT3Client({ t3Home: dir, cliPath: () => process.platform === 'win32' ? shim : script });
+    client = new CliT3Client({ t3Home: dir, cliPath: () => process.platform === 'win32' ? shim : script });
     expect(client.getLauncher()?.kind).toBe('direct');
+  });
+
+  it('passes the first turn once, verifies configure and uses stdin for every prompt', async () => {
     expect(await client.capabilities()).toEqual({ startOptions: true, configure: true, configureOptions: true });
     const project = path.join(dir, 'проект с пробелами', 'папка/'.repeat(60), 'src');
     const message = 'Юникод & %HOME% "abc"\n--provider wrong\n' + 'з'.repeat(40_000);
@@ -110,18 +128,66 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     expect(current).toEqual({ provider: first.provider, model: first.model, options: [effort] });
     await client.configureThread(threadId, { provider: 'review', model: 'small', options: [{ id: 'effort', value: 'medium' }] });
     await client.send(threadId, 'Проверить изменения\n--wait');
-    const calls = () => fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n').map((s) => JSON.parse(s));
     expect(calls().map((c) => c.args[1])).toEqual(['start', 'configure', 'configure', 'configure', 'send']);
     expect(calls()[0]).toEqual({
       args: ['thread', 'start', '--json', '--title', first.title, '--provider', 'work:1', '--model', 'team/model',
         '--option', 'reasoningEffort=high', '--worktree', 'main', '--branch', 'task/1', project, '-'], text: message,
     });
-    expect(calls()[2].args).toEqual(['thread', 'configure', '--json', '--provider', 'review', '--model', 'small', '--option', 'effort=medium', threadId]);
+    expect(calls()[2]!.args).toEqual(['thread', 'configure', '--json', '--provider', 'review', '--model', 'small', '--option', 'effort=medium', threadId]);
     expect(calls()[4]).toEqual({ args: ['thread', 'send', '--json', threadId, '-'], text: 'Проверить изменения\n--wait' });
     fs.writeFileSync(path.join(dir, 'stuck'), '1');
     await expect(client.configureThread(threadId, { provider: 'review', model: 'small', options: [] })).rejects.toThrow(/confirm/);
     expect(calls().filter((c) => c.args[1] === 'send')).toHaveLength(1);
     await client.startThread(first);
-    expect(calls().at(-1).args).not.toContain('--option');
+    expect(calls().at(-1)!.args).not.toContain('--option');
   });
+
+  it('drives the CLI from REST and withholds send until it has verified an effort reset', async () => {
+    const h = await setup({ board: { aiReview: false, agentSettings: { executorProvider: 'codex', executorModel: 'gpt-5.5' } } });
+    try {
+      // The catalog, health and project list stay fake. Thread I/O goes through the temporary executable.
+      fs.writeFileSync(path.join(dir, 'result'), implDone());
+      vi.spyOn(h.fake, 'startThread').mockImplementation(client.startThread.bind(client));
+      vi.spyOn(h.fake, 'show').mockImplementation(client.show.bind(client));
+      vi.spyOn(h.fake, 'threadSelection').mockImplementation(client.threadSelection.bind(client));
+      vi.spyOn(h.fake, 'configureThread').mockImplementation(client.configureThread.bind(client));
+      vi.spyOn(h.fake, 'send').mockImplementation(client.send.bind(client));
+      const app = createApp({ engine: h.engine, port: 49374 });
+      const request = async (method: string, route: string, body: object) => {
+        const response = await app.request('/api/' + route, {
+          method, headers: { host: '127.0.0.1:49374', 'x-t3orchestra': '1', 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        expect(response.ok).toBe(true);
+        return await response.json() as { id: string };
+      };
+      const task = await request('POST', 'boards/' + h.board.id + '/tasks', {
+        title: 'Проверка', agentSettings: { executorProvider: 'codex-work', executorEffort: 'high' },
+      });
+      const route = 'tasks/' + task.id;
+      await request('POST', route + '/actions/start', {});
+      await h.tick();
+      expect(h.task(task.id).stage).toBe('human_review');
+      expect(calls()[0]!.args).toEqual(expect.arrayContaining(['codex-work', 'gpt-5.5', 'reasoningEffort=high']));
+      await request('PATCH', route, { agentSettings: { executorEffort: '$default' } });
+      fs.writeFileSync(path.join(dir, 'stuck'), '1');
+      await request('POST', route + '/actions/request-changes', { text: 'Обратная связь' });
+      expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: 'mcp:abc', branch: 'feature/1' });
+      expect(calls().some((c) => c.args[1] === 'send')).toBe(false);
+      fs.unlinkSync(path.join(dir, 'stuck'));
+      await request('POST', route + '/actions/resume', { note: 'Теперь можно продолжить.' });
+      const delivered = calls().filter((c) => c.args[1] !== 'show');
+      expect(delivered.map((c) => c.args[1])).toEqual([
+        'start', 'configure', // first turn, readback
+        'configure', 'configure', // read, rejected reset
+        'configure', 'configure', 'configure', 'send', // read, apply, verify, deliver
+      ]);
+      expect(delivered.at(-3)!.args).toEqual(['thread', 'configure', '--json', '--provider', 'codex-work', '--model', 'gpt-5.5', 'mcp:abc']);
+      expect(delivered.at(-1)!.args).toEqual(['thread', 'send', '--json', 'mcp:abc', '-']);
+      expect(delivered.at(-1)!.text).toContain('Теперь можно продолжить.');
+      expect(h.openRun(task.id)?.agentRun?.confirmed).toMatchObject({ provider: 'codex-work', effort: null });
+    } finally {
+      h.cleanup();
+    }
+  }, 20_000);
 });
