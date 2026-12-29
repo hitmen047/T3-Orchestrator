@@ -104,7 +104,7 @@ function RunItem({ run }: { run: RunView }) {
         </div>
         {run.agentRun && <AgentRunDetails snapshot={run.agentRun} />}
         {run.summary && <Markdown className="mt-2 text-[13px]">{run.summary}</Markdown>}
-        {run.error && (
+        {run.error && run.error !== run.agentRun?.reason && (
           <p className="mt-2 rounded border border-destructive/30 bg-destructive/8 px-2 py-1 font-mono text-[11.5px] whitespace-pre-wrap text-destructive">
             {run.error}
           </p>

@@ -13,7 +13,9 @@ const STATUS: Record<AgentRunSnapshot['status'], string> = {
 };
 
 function selection(s: AgentSelection) {
-  const effort = s.effort === undefined ? 'effort unreported' : s.effort ? `${s.effortKey ?? 'effort'}=${s.effort}` : 'provider effort default';
+  const effort = s.effort === undefined ? 'effort unreported' : s.effort
+    ? s.effortKey ? `${s.effortKey}=${s.effort}` : `reasoning ${s.effort}`
+    : 'provider effort default';
   return [s.provider ?? 'project provider', s.model ?? 'default model', effort].join(' · ');
 }
 
