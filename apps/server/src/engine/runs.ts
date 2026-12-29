@@ -254,26 +254,20 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
       markActive(ctx, run, run.t3RunId);
       return;
     }
-    const own = messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' &&
-      (!m.creationSource || m.creationSource === 'mcp') && m.text.trim() === run.promptText.trim());
-    if (protectedSend && run.agentRun?.delivery && (!own || !thread.latestRunId || thread.latestRunId === run.baselineRunId)) {
-      // A second client may have started a turn after the idle check. Only observe the
-      // queue. Never attach the other client's answer, resend, or leave a card stuck forever.
-      if (Date.now() - Date.parse(run.startedAt) < 120_000) return;
-      failRunStart(ctx, run, 'T3 has not confirmed a turn for this message. It may still be queued. Check T3 before retrying.');
+    if (protectedSend) {
+      // With no receipt, even an identical prompt can belong to another CLI client.
+      // Do not retry or let an unidentifiable answer advance an advanced run.
+      const message = run.agentRun?.delivery === 'queued' ? 'T3 queued the message without a run ID.'
+        : 'T3 did not confirm a unique run ID for the message.';
+      failRunStart(ctx, run, `${message} Check for a delivered turn in T3 before retrying.`);
       return;
     }
     if (thread.latestRunId && thread.latestRunId !== run.baselineRunId) {
-      if (protectedSend && !own) {
-        failRunStart(ctx, run, 'Another turn appeared in T3. Delivery is unconfirmed. Check the thread before sending again.');
-        return;
-      }
       log.info({ runId: run.id }, 'send went through after all (latestRunId moved)');
-      if (protectedSend) await confirmDelayedSend(ctx, run, thread);
       markActive(ctx, run, thread.latestRunId);
       return;
     }
-    if (!protectedSend && err === null && ['queued', 'starting', 'preparing', 'running', 'waiting'].includes(thread.status)) {
+    if (err === null && ['queued', 'starting', 'preparing', 'running', 'waiting'].includes(thread.status)) {
       // Busy thread: a queued message only moves latestRunId once it starts. Wait.
       markActive(ctx, run, null);
       return;

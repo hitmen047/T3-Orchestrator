@@ -87,7 +87,7 @@ export function legacyResetFields(task: TaskInput, patch: AgentSettings | null |
     const value = patch === null ? null : patch?.[name];
     if (value === undefined) continue;
     if (value !== null) fields.delete(key);
-    else if (task[`${key}Override`] && task.agentSettings?.[name] == null) fields.add(key);
+    else if (task[`${key}Override`] || task.agentSettings?.[name] != null) fields.add(key);
   }
   return [...fields];
 }
@@ -184,13 +184,13 @@ export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnap
   // Older boards only chose a model when creating a thread. Changing their shared defaults
   // must not turn an ordinary send into a configure call.
   const retry = previous.status !== 'sent' && !!previous.configureTarget;
-  if (!retry && last.legacy && next.legacy) return reset;
+  if (!retry && !previous.mismatch && last.legacy && next.legacy) return reset;
   return (['provider', 'model', 'effort'] as const).filter((field) =>
     reset.includes(field) ||
     (retry && previous.changes?.includes(field)) ||
     next[field] !== last[field] || next.sources[field] !== last.sources[field] ||
     next.explicit.includes(field) !== last.explicit.includes(field) ||
-    (previous.mismatch && previous.sent?.[field] != null && previous.sent[field] !== previous.confirmed?.[field]),
+    (previous.mismatch && previous.sent?.[field] !== undefined && previous.sent[field] !== previous.confirmed?.[field]),
   );
 }
 

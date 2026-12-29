@@ -98,6 +98,21 @@ describe('agent run snapshots', () => {
     expect(calls('configure')).toHaveLength(1);
   });
 
+  it.each([true, false])('retains the reset when settings were saved several times before sending (first reset %s)', async (clearFirst) => {
+    h = await setup({ board: { aiReview: false, defaultProvider: 'codex', defaultModel: 'gpt-5.5' } });
+    const task = h.newTask({ title, providerOverride: 'codex-work', modelOverride: 'gpt-5.5' });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    h.db.update(runs).set({ agentRun: null }).where(eq(runs.taskId, task.id)).run();
+    if (clearFirst) patchTask(h.ctx, task.id, { agentSettings: { executorProvider: null } });
+    patchTask(h.ctx, task.id, { agentSettings: { executorProvider: 'codex' } });
+    patchTask(h.ctx, task.id, { agentSettings: { executorProvider: null } });
+    expect(taskDetailView(h.db, task.id, { staleAfterMinutes: 15 })!.pendingAgentReset).toEqual(['provider']);
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'apply latest' });
+    expect(calls('configure')).toMatchObject([{ provider: 'codex', model: 'gpt-5.5' }]);
+    expect(h.task(task.id).agentSettings).toBeNull();
+  });
+
   it.each(['account', 'model'])('blocks an effort-only edit on an unexpected manual %s', async (field) => {
     const t = await humanReview();
     const thread = h.fake.get(t.threadId!);
@@ -449,7 +464,7 @@ describe('failures and recovery', () => {
     }
   });
 
-  it('recovers a timed-out first launch and send exactly once and detects a different manual turn', async () => {
+  it('recovers a timed-out first launch but never assumes a timed-out send was received', async () => {
     h = await setup({ board: { aiReview: false, agentSettings: executor } });
     const task = h.newTask({ title });
     h.fake.failNextStart = { afterCreate: true };
@@ -457,10 +472,18 @@ describe('failures and recovery', () => {
     await h.finish(task.id, implDone());
     h.fake.failNextSend = { afterSend: true };
     await runAction(h.ctx, task.id, 'send-message', { text: 'more' });
-    expect(h.openRun(task.id)?.agentRun?.status).toBe('sent');
-    await h.finish(task.id, implDone());
-    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (threadId) => {
-      h.fake.externalRun(threadId);
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('uncertain');
+    h.fake.finishRun(h.task(task.id).threadId!, implDone());
+    await h.tick();
+    expect(h.task(task.id).stage).toBe('failed');
+    expect(calls('start')).toHaveLength(1);
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it('does not adopt another client’s identical message after a timeout without a run ID', async () => {
+    const task = await humanReview();
+    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (threadId, text) => {
+      h.fake.externalRun(threadId, text);
       throw new T3CliError({ code: 'ETIMEDOUT', timedOut: true, message: 'timed out' });
     });
     await runAction(h.ctx, task.id, 'send-message', { text: 'unknown delivery' });
@@ -468,7 +491,7 @@ describe('failures and recovery', () => {
     expect(h.task(task.id).stage).toBe('failed');
     expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('uncertain');
     expect(calls('start')).toHaveLength(1);
-    expect(calls('send')).toHaveLength(1);
+    expect(calls('send')).toHaveLength(0);
   });
 
   it('recovers a crash during configuration without sending or claiming a manual turn', async () => {
@@ -536,6 +559,27 @@ describe('failures and recovery', () => {
       expect(h.runsOf(task.id).find((r) => r.id === queued.id)?.agentRun?.mismatch).toBe(true);
     }
     expect(calls('send')).toHaveLength(1);
+  });
+
+  it('reapplies a requested default on Resume when the queued turn reported an explicit level', async () => {
+    const task = await humanReview();
+    const id = task.threadId!;
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: PROVIDER_DEFAULT } });
+    const send = h.fake.send.bind(h.fake);
+    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (threadId, text) => {
+      h.fake.externalRun(threadId);
+      return send(threadId, text);
+    });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'remove high' });
+    h.fake.get(id).options = [{ id: 'reasoningEffort', value: 'high' }];
+    h.fake.finishRun(id, implDone());
+    await h.tick();
+    await h.finish(task.id, implDone());
+    expect(h.task(task.id).stage).toBe('failed');
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(calls('configure')).toHaveLength(2);
+    expect(h.fake.get(id).options).toEqual([]);
+    expect(h.openRun(task.id)?.agentRun?.confirmed?.effort).toBeNull();
   });
 
   it('rejects a later manual pass without consuming it as the reviewer result', async () => {
