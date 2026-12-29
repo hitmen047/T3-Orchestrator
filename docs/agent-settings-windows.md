@@ -1,5 +1,8 @@
 # Agent settings on Windows
 
+For enforced subagent choices, see [Strict mode setup and verification](strict-mode.md).
+The local ACP command ships with the Orchestra server build. No T3 Code rebuild is required.
+
 These PowerShell examples assume the local branch `feature/advanced-agent-settings`. Its base in this checkout is `main` at `3c1650e`. The direct clone has one remote, `origin`, pointing to `https://github.com/nishantsingh02/T3-Orchestrator.git`. No update step requires a push, a change of remote or a change to the T3 installation.
 
 ## Pick the right worktree

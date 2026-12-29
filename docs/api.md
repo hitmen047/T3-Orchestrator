@@ -36,9 +36,10 @@ and `PATCH /api/settings` under `boardDefaults` accept a sparse `agentSettings` 
 | `executorProvider`, `reviewerProvider`, `subagentProvider` | T3 instance ID or `"$default"` for no account preference |
 | `executorModel`, `reviewerModel`, `subagentModel` | Model slug or `"$default"` for the selected provider's default |
 | `executorEffort`, `reviewerEffort`, `subagentEffort` | A value offered for that pair, or `"$default"` for no explicit level |
-| `subagentMode` | `default`, `instruction` or `ask-off`. Strict `off` and `managed` are reserved and rejected until enforceable. |
-| `maxSubagents` | Integer 1–20 or `"$default"` for no count request. Advisory total per executor turn. |
-| `subagentRoles` | Single line up to 300 characters. Empty string explicitly requests no roles. |
+| `subagentMode`, `reviewerSubagentMode` | `default` leaves the prompt unchanged, `instruction` requests delegation and `ask-off` requests solo work. With [Orchestra ACP](strict-mode.md), `managed` restricts delegation to the effective list and `off` blocks delegation. Both off modes retain the choices. |
+| `subagentTargets`, `reviewerSubagentTargets` | List of 1–20 distinct choices per stage. Each row requires an exact `provider` instance ID and a `model` slug or `"$auto"`. A fixed model accepts one optional `effort` or OpenCode `variant` offered by this account. |
+| `maxSubagents`, `maxReviewerSubagents` | Integer 1–20 or `"$default"`. Strict mode enforces a per-turn total with a default of 3. Ordinary runs have an advisory limit with no default. |
+| `subagentRoles`, `reviewerSubagentRoles` | Single line up to 300 characters. Empty string explicitly requests no specialties. |
 | `skipAiReview` | Boolean on tasks only. The board's review switch and automatic trivial-task skip still apply. |
 | `backgroundMode` | Boolean on tasks only. `true` adds a background-work instruction to each new executor and reviewer prompt. Omitted on creation, `false` or `null` means ordinary prompts. |
 
@@ -51,7 +52,29 @@ and kept in sync. If both representations occur in one request the named nested 
 An explicit reset on an older linked task may report `pendingAgentReset` until the new
 selection has been applied and the turn acknowledged. This is a read-only field.
 
-For example, this task PATCH keeps the board's model and asks the provider to choose the effort.
+Executor turns and fixes receive only the worker list. The independent AI reviewer receives
+only its reviewer list, with read-only instructions. The mode, list, limit and specialties
+inherit independently. Each list replaces the whole inherited list. A PATCH with `null`
+for one list restores inheritance. `"$auto"` asks the parent to choose per subtask within
+the named account. It has no model-specific options and requires no catalog default.
+The plain slug `"auto"` still identifies a provider model when advertised.
+
+The previous single worker fields (`subagentProvider`, `subagentModel`, `subagentEffort`)
+remain valid. Setting a new worker list replaces those fields on that resource. Writing a
+non-null single preference replaces a list on the same resource. If both appear in the
+same patch, the list wins. A card's single preference overrides an inherited board list.
+Reviewer `instruction` mode requires an effective list.
+
+Each Strict stage needs a concrete parent provider and model. Both `managed` modes
+require a list. `"$auto"` expands to the bound account's eligible models and efforts
+when that turn starts. Strict mode rejects model variants. `GET /api/t3/agent-models`
+returns `strict.provider` (the ACP instance), `strict.accounts[]` (`provider` and `models`),
+an optional `error` and, when setup is required, `setup` (`binary`, `entry`, `built`).
+Local subscription login directories, executable paths and identity checks stay on the
+server. The setup paths identify only Node and the ACP command.
+
+For example, this task PATCH inherits the executor model, offers two fixed workers and
+lets the AI reviewer choose a helper per subtask on a third account.
 
 ```json
 {
@@ -60,15 +83,23 @@ For example, this task PATCH keeps the board's model and asks the provider to ch
     "executorEffort": "$default",
     "skipAiReview": false,
     "subagentMode": "instruction",
-    "maxSubagents": 2
+    "subagentTargets": [
+      { "provider": "codex", "model": "gpt-5.5-mini", "effort": "low" },
+      { "provider": "claudeAgent", "model": "claude-opus-5-5", "effort": "medium" }
+    ],
+    "maxSubagents": 2,
+    "reviewerSubagentMode": "instruction",
+    "reviewerSubagentTargets": [{ "provider": "codex-work", "model": "$auto" }]
   }
 }
 ```
 
 `GET /api/t3/agent-models` returns `capabilities.startSelection`, `startOptions`, `configure`
 and `configureOptions`. Each flag is true, false or null (unknown). A model can include
-`effort: { id, values }`. A provider can have `omittedModels` when T3 returns a short list.
-Pass up to six `model` query parameters to include matching entries. IDs can have up to
+`effort: { id, values }` or `variants: string[]` for OpenCode subagents. A provider can have
+`omittedModels` when T3 returns a short list. Pass up to six `model` query parameters per
+request. The picker and dispatch checks batch longer lists by model ID and merge results
+within each provider instance. IDs can have up to
 256 characters, but T3 accepts searches of at most 200. Longer IDs must already be listed.
 `refresh=1` bypasses Orchestra's one-minute cache and rechecks the launcher. It does not
 request an upstream provider refresh. The public catalog may omit default account and model
@@ -81,7 +112,14 @@ Unrelated edits remain possible when an account disappears. The server checks th
 selection again before delivery.
 
 Task detail includes `runs[].agentRun` for new executor and reviewer runs. The run transaction
-captures the requested values, sources, subagent preferences and action. Delivery adds status
+captures the requested values, sources, subagent preferences and action. A saved
+`subagents.targets` list records choices for that stage. `instruction` sends the list
+in the ordinary T3 prompt. In this mode child execution is unconfirmed. For Strict turns
+`sent` and `confirmed` identify the ACP transport. `agentRun.strict` records `provider`,
+`status` (`waiting`, `running`, `completed` or `failed`), message and result digests,
+optional `error` and `calls[]`. Each call stores a role, provider, concrete model, explicit
+effort if any, status and optional reason. Denied requests can lack an identifiable target.
+Delivery adds status
 (`requested`, `prepared`, `sending`, `sent`, `blocked`, `uncertain`), known arguments,
 observed values, and any mismatch or failure reason. `configureTarget` records a planned write,
 `sent` the arguments and `confirmed` the values reported by T3. A missing effort is unknown.

@@ -1,5 +1,5 @@
 // The T3 Code adapter interface (spec §11.2). The board logic only talks to this.
-import type { T3ModelCatalogView, T3ModelView, T3ProviderView } from '@t3-orchestra/shared';
+import { STRICT_MODEL, type T3ModelCatalogView, type T3ModelView, type T3ProviderView } from '@t3-orchestra/shared';
 import type { ThreadCommandResult } from './T3Ws.ts';
 import type { ModelOption, ThreadSelection } from './agentOptions.ts';
 
@@ -89,6 +89,20 @@ export interface T3Health {
   fake?: boolean;
 }
 
+/** Private, short-lived identity check for the ACP dispatcher. Never serialize to HTTP or logs. */
+export interface StrictProfiles {
+  adapters: { provider: string; binary: string; entry: string }[];
+  accounts: {
+    provider: string;
+    driver: 'codex' | 'claudeAgent';
+    email: string;
+    workspaceId?: string;
+    /** The actual login directory for an additional instance, when reported by T3. */
+    profilePath?: string;
+    models: string[];
+  }[];
+}
+
 export interface T3Client {
   health(): Promise<T3Health>;
   startThread(o: StartThreadOptions): Promise<{ threadId: string; runId?: string; link?: string }>;
@@ -106,6 +120,7 @@ export interface T3Client {
   modelCatalog(): Promise<T3ModelCatalogView>;
   /** Public account/model options and installed CLI flags for the new controls. */
   agentCatalog(refresh?: boolean, searches?: readonly string[]): Promise<T3ModelCatalogView>;
+  strictProfiles?(): Promise<StrictProfiles>;
   /** The projects T3 knows (the CLI cannot list them). */
   listProjects(): Promise<T3Project[]>;
   /** Background work per thread id, read fresh (the CLI cannot show it). Threads without any are left out. */
@@ -250,6 +265,9 @@ export function normalizeModelCatalog(raw: unknown): T3ModelCatalogView {
         return slug ? [{ slug, name: str(y.name) ?? slug, isDefault: y.isDefault === true, hidden: hidden.has(slug) }] : [];
       })
       .sort((a, b) => rank(a.slug) - rank(b.slug));
+    // Only the dispatcher can issue a valid turn reference. Keep the transport out of
+    // classic executor, planner and shared default pickers too.
+    if (x.driver === 'acpRegistry' && models.some((m) => m.slug === STRICT_MODEL)) return [];
     return [{ id, name: str(x.displayName) ?? id, status: str(x.status) ?? 'unknown', models }];
   });
   const selection = (settings.defaultModelSelection ?? {}) as Record<string, unknown>;

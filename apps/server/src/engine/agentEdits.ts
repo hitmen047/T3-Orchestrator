@@ -1,8 +1,10 @@
 import {
-  checkAgent, legacyResetFields, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings, resolveSubagents, subagentIssue,
+  checkAgent, isStrictMode, legacyResetFields, mergeAgentSettings, needsSubagentCatalog, PROVIDER_DEFAULT,
+  resolveAgentSettings, resolveSubagents, strictParentIssue, subagentIssue, subagentModels,
   type BoardSettings, type PatchTaskBody,
 } from '@t3-orchestra/shared';
 import type { TaskRow } from '../db/schema.ts';
+import { loadAgentCatalog } from '../strict/accounts.ts';
 import { newId } from '../util.ts';
 import { AppError, getBoardOrThrow, getTaskOrThrow, type EngineContext } from './context.ts';
 
@@ -60,40 +62,49 @@ function affected(before: EditState, after: EditState, current?: TaskRow) {
     const old = resolveAgentSettings(before.board, before.task ?? null, name);
     return JSON.stringify(old) === JSON.stringify(next) ? undefined : next;
   };
-  const prev = resolveSubagents(before.board, before.task ?? null);
-  const next = resolveSubagents(after.board, after.task ?? null);
-  const preferenceChanged = prev.provider !== next.provider || prev.model !== next.model || prev.effort !== next.effort;
+  const subagents = (['task', 'review'] as const).flatMap((parent) => {
+    const prev = resolveSubagents(before.board, before.task ?? null, parent);
+    const next = resolveSubagents(after.board, after.task ?? null, parent);
+    const main = resolveAgentSettings(after.board, after.task ?? null, parent);
+    if (JSON.stringify(prev) === JSON.stringify(next) && (!isStrictMode(next.mode) ||
+        JSON.stringify(main) === JSON.stringify(resolveAgentSettings(before.board, before.task ?? null, parent)))) return [];
+    // Validate newly supplied choices even when saved inactive. Switching off a stale list must still work.
+    const changed = next.targets ? JSON.stringify(prev.targets) !== JSON.stringify(next.targets)
+      : !next.legacy && (prev.provider !== next.provider || prev.model !== next.model || prev.effort !== next.effort);
+    if (changed && (next.mode === 'default' || next.mode === 'ask-off')) next.mode = 'instruction';
+    if (changed && next.mode === 'off') next.mode = 'managed';
+    return [{ parent, main, settings: next }];
+  });
   return {
-    executor: role('task'), reviewer: role('review'),
-    subagents: JSON.stringify(prev) !== JSON.stringify(next) ? next : undefined,
-    preferenceChanged, configure: !!current?.threadId, retry: current?.stage === 'failed',
+    executor: role('task'), reviewer: role('review'), subagents,
+    configure: !!current?.threadId, retry: current?.stage === 'failed',
   };
 }
 
 /** A vanished account must not prevent editing the title, the other role, or clearing a bad choice. */
 async function validateEdit(ctx: EngineContext, read: () => ReturnType<typeof affected>) {
   const changed = read();
-  const sub = changed.subagents;
-  const selected = [changed.executor, changed.reviewer, sub?.mode === 'instruction' || changed.preferenceChanged ? sub : undefined];
-  const models = selected.map((a) => a?.model).filter((m): m is string => !!m);
-  const needsCatalog = selected.some((a) => a && (a.provider || a.model || a.effort));
-  const catalog = needsCatalog ? await ctx.t3.agentCatalog(false, models).catch(() => undefined) : undefined;
+  const selected = [changed.executor, changed.reviewer];
+  const lists = changed.subagents.map((s) => s.settings).filter(needsSubagentCatalog);
+  const needsCatalog = lists.length > 0 || selected.some((a) => a && (a.provider || a.model || a.effort));
+  const strictRoles = changed.subagents.filter((s) => isStrictMode(s.settings.mode));
+  const models = [...selected.map((a) => a?.model), ...lists.flatMap(subagentModels), ...strictRoles.map((s) => s.main.model)];
+  const catalog = needsCatalog ? (await loadAgentCatalog(ctx, false, models, !!strictRoles.length).catch(() => undefined))?.catalog : undefined;
   // An independent patch can change a dependency while T3 is answering.
-  const { executor, reviewer, subagents, preferenceChanged, configure, retry } = needsCatalog ? read() : changed;
+  const { executor, reviewer, subagents, configure, retry } = needsCatalog ? read() : changed;
   const check = (message?: string) => {
     if (message) throw new AppError('VALIDATION', message);
   };
-  if (executor && (executor.provider || executor.model || executor.effort)) {
+  const strict = (role: 'task' | 'review') => subagents.some((s) => s.parent === role && isStrictMode(s.settings.mode));
+  if (executor && !strict('task') && (executor.provider || executor.model || executor.effort)) {
     const issue = checkAgent(executor, catalog, configure ? 'configure' : 'start').error;
     // A failed task can be resumed in place or started fresh. Keep either valid choice available.
     if (issue && (!configure || !retry || checkAgent(executor, catalog, 'start').error)) check(issue);
   }
-  if (reviewer) check(checkAgent(reviewer, catalog, 'start').error);
-  if (subagents) {
-    check(subagentIssue(subagents, catalog));
-    if (subagents.mode !== 'instruction' && preferenceChanged && !subagents.legacy) {
-      check(checkAgent(subagents, catalog, 'instruction').error);
-    }
+  if (reviewer && !strict('review')) check(checkAgent(reviewer, catalog, 'start').error);
+  for (const { parent, main, settings } of subagents) {
+    check(subagentIssue(settings, catalog, parent));
+    if (isStrictMode(settings.mode)) check(strictParentIssue(main, catalog));
   }
 }
 

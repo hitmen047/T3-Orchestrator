@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CatalogId, mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
+import { CatalogId, catalogForModels, mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { api, errorMessage } from './client';
 import { keys } from './keys';
@@ -35,12 +35,12 @@ export function useMoreAgentModels(term: string | null) {
 export function useAgentModels(ids: (string | null)[]) {
   const models = [...new Set(ids.filter((id): id is string => !!id && CatalogId.safeParse(id).success))].sort();
   const query = useQuery({
-    queryKey: [...keys.t3AgentModels, models], queryFn: () => api.t3AgentModels(models),
+    queryKey: [...keys.t3AgentModels, models], queryFn: () => catalogForModels(models, api.t3AgentModels),
     placeholderData: keepPreviousData, staleTime: 60_000, retry: false,
   });
   const qc = useQueryClient();
   const refresh = useMutation({
-    mutationFn: (ids: string[]) => api.t3AgentModels(ids, true),
+    mutationFn: (ids: string[]) => catalogForModels(ids, (batch) => api.t3AgentModels(batch, true)),
     onMutate: (ids) => qc.cancelQueries({ queryKey: [...keys.t3AgentModels, ids], exact: true }),
     onSuccess: (catalog, ids) => {
       void qc.invalidateQueries({ queryKey: keys.t3AgentModels, refetchType: 'none' });

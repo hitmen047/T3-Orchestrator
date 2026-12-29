@@ -32,7 +32,7 @@ export function SelectContent({ className, children, position = 'popper', ...pro
         position={position}
         className={cn(
           'relative z-[60] max-h-[min(var(--radix-select-content-available-height),320px)] min-w-[8rem] overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0',
-          position === 'popper' && 'w-full min-w-[var(--radix-select-trigger-width)] data-[side=bottom]:translate-y-1',
+          position === 'popper' && 'w-full max-w-[min(var(--radix-select-content-available-width),32rem)] min-w-[var(--radix-select-trigger-width)] [overflow-wrap:anywhere] data-[side=bottom]:translate-y-1',
           className,
         )}
         {...props}
@@ -77,6 +77,7 @@ export function Select<V extends string>({
   options,
   placeholder,
   className,
+  autoFocus,
   disabled,
   id,
   size = 'default',
@@ -88,6 +89,7 @@ export function Select<V extends string>({
   options: ReadonlyArray<SelectOption<V>>;
   placeholder?: string;
   className?: string;
+  autoFocus?: boolean;
   disabled?: boolean;
   id?: string;
   size?: 'default' | 'sm';
@@ -95,7 +97,7 @@ export function Select<V extends string>({
 }) {
   return (
     <S.Root value={value} onValueChange={(v) => onValueChange(v as V)} onOpenChange={onOpenChange} disabled={disabled}>
-      <SelectTrigger id={id} aria-label={ariaLabel} className={cn(size === 'sm' && 'h-7 px-2 text-xs', className)}>
+      <SelectTrigger id={id} aria-label={ariaLabel} autoFocus={autoFocus} className={cn(size === 'sm' && 'h-7 px-2 text-xs', className)}>
         <S.Value placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>

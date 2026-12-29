@@ -21,6 +21,7 @@ import { AgentSettingsFields } from '@/components/AgentSettingsFields';
 import { taskAgentPatch } from '@/components/ClassicExecutorPicker';
 import { DepsPicker } from '@/components/DepsPicker';
 import { Field } from '@/components/fields';
+import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input, Kbd, Textarea } from '@/components/ui/input';
@@ -70,9 +71,10 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
     .sort((a, b) => a.number - b.number)
     .map((t) => ({ value: t.id, label: `#${t.number}`, title: t.title, meta: stageLabel(t.stage) }));
 
+  const canCreate = !!title.trim() && !create.isPending && !incompleteSubagents(agentSettings);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || create.isPending) return;
+    if (!canCreate) return;
     create.mutate(
       {
         title: title.trim(),
@@ -204,7 +206,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         <Button variant="ghost" onClick={onDone}>
           Cancel
         </Button>
-        <Button type="submit" disabled={!title.trim() || create.isPending}>
+        <Button type="submit" disabled={!canCreate}>
           {create.isPending && <Spinner className="size-3.5 text-primary-foreground" />}
           Create task
         </Button>

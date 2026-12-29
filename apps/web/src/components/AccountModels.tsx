@@ -1,10 +1,30 @@
-import { CatalogId, type T3ProviderView } from '@t3-orchestra/shared';
+import { CatalogId, STRICT_MODEL, type T3ModelCatalogView, type T3ProviderView } from '@t3-orchestra/shared';
 import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { useMoreAgentModels } from '@/api/settings';
 import { providerLabel } from '@/components/ModelSelect';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+
+/** The ACP transport is never a user-selectable model. The strict list is complete, so
+ * free-text search must not expand it with ordinary T3 models. */
+export function pickerCatalog(catalog: T3ModelCatalogView | undefined, strict: boolean) {
+  if (!catalog) return;
+  const providers = catalog.providers.filter((p) => !(
+    (p.driverKind === 'acpRegistry' || p.id === catalog.strict?.provider) && p.models.some((m) => m.slug === STRICT_MODEL)
+  ));
+  if (!strict) return { ...catalog, providers };
+  return {
+    ...catalog,
+    defaultProvider: null,
+    providers: providers.flatMap((p) => {
+      const account = catalog.strict?.accounts.find((a) => a.provider === p.id);
+      if (!account?.models.length) return [];
+      const models = p.models.filter((m) => account.models.includes(m.slug));
+      return models.length ? [{ ...p, models, omittedModels: undefined }] : [];
+    }),
+  };
+}
 
 /** MCP has search but no pagination. A shared prefix is a search term, never a model choice. */
 function modelFamily(account: T3ProviderView) {
@@ -63,9 +83,9 @@ export function MoreModels({ account, list, onSelect }: {
   const name = providerLabel(account);
   if (!open && !list.remaining) return null;
   return (
-    <div className="col-span-full grid min-w-0 gap-1.5 text-xs">
+    <div className="col-span-full grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-xs">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="flex min-w-0 items-center gap-1 justify-self-start text-primary hover:underline">
+        className="flex max-w-full min-w-0 items-center gap-1 justify-self-start text-primary hover:underline">
         <ChevronDown className={open ? 'size-3 shrink-0' : 'size-3 shrink-0 -rotate-90'} />
         <span className="truncate">{list.searching ? 'Loading more models…' : `Find more models for ${name}`}</span>
       </button>
@@ -89,7 +109,7 @@ export function MoreModels({ account, list, onSelect }: {
               : !matches.length ? 'No local match. Search T3 to check the full catalog.' : null}
           </div>
           {term && (
-            <div className="grid max-h-36 min-w-0 overflow-y-auto scrollbar-thin">
+            <div className="grid max-h-36 min-w-0 grid-cols-[minmax(0,1fr)] overflow-y-auto scrollbar-thin">
               {matches.map((m) => (
                 <button key={m.slug} type="button" className="truncate rounded px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent"
                   onClick={() => { onSelect(m.slug); setOpen(false); setText(''); }}>

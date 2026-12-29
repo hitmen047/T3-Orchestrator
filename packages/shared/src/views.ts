@@ -48,6 +48,8 @@ export interface HealthView {
 /** A model a T3 provider offers (from T3's server config). */
 export interface T3ModelView {
   effort?: { id: string; values: string[] };
+  /** OpenCode can offer named model variants in place of a reasoning control. */
+  variants?: string[];
   unavailable?: boolean;
   slug: string;
   name: string;
@@ -58,6 +60,8 @@ export interface T3ModelView {
 }
 
 export interface T3ProviderView {
+  /** T3 driver, distinct from the account's instance id. */
+  driverKind?: string;
   /** The public MCP catalog may offer only a shortlist until a search is made. */
   omittedModels?: number;
   /** Provider instance id, what `--provider` takes. */
@@ -70,6 +74,13 @@ export interface T3ProviderView {
 
 /** GET /api/t3/models: the providers enabled in T3 Code and their models, in T3's order. */
 export interface T3ModelCatalogView {
+  /** Local ACP transport and verified account bindings. Never includes login or profile data. */
+  strict?: {
+    provider: string | null;
+    accounts: { provider: string; models: string[] }[];
+    setup?: { binary: string; entry: string; built: boolean };
+    error?: string;
+  };
   /** Null when help could not be read. */
   capabilities?: {
     startSelection: boolean | null;

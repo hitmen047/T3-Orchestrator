@@ -32,15 +32,15 @@ it('negotiates MCP, reads a streamed reply before EOF and returns only public pe
   expect(catalog).toEqual({
     defaultProvider: null,
     providers: [
-      { id: 'work:1', name: 'Work', status: 'ready', models: [
+      { id: 'work:1', driverKind: 'codex', name: 'Work', status: 'ready', models: [
         { slug: 'team/big', name: 'Большая', hidden: false, isDefault: false, effort: { id: 'reasoningEffort', values: ['high', 'max'] } },
         { slug: 'basic', name: 'basic', hidden: false, isDefault: false },
       ] },
-      { id: 'work:2', name: 'Work', status: 'ready', models: [
+      { id: 'work:2', driverKind: 'codex', name: 'Work', status: 'ready', models: [
         { slug: 'team/big', name: 'team/big', hidden: false, isDefault: false, effort: { id: 'effort', values: ['low'] } },
       ] },
-      { id: 'blocked', name: 'Work', status: 'unavailable', models: [] },
-      { id: 'offline', name: 'offline', status: 'unavailable', models: [] },
+      { id: 'blocked', driverKind: 'codex', name: 'Work', status: 'unavailable', models: [] },
+      { id: 'offline', driverKind: 'codex', name: 'offline', status: 'unavailable', models: [] },
     ],
   });
   expect(requests.map((r) => r.method)).toEqual(['POST', 'POST', 'POST', 'DELETE']);
@@ -56,6 +56,26 @@ it('negotiates MCP, reads a streamed reply before EOF and returns only public pe
     expect(req.headers['mcp-session-id']).toBe(index ? 'test-session' : undefined);
     if (index) expect(req.headers['mcp-protocol-version']).toBe('2025-06-18');
   }
+});
+
+it('offers named OpenCode variants only for the correct account, separately from effort', async () => {
+  const { origin } = await serve(({ id }, res) => {
+    const choice = { id: 'variant', values: ['t3:default', 'low', token, '--flag', 'high', 'high', false, 'fast'] };
+    const models = [
+      { id: 'one', options: [choice] },
+      { id: 'two', options: [choice, { id: 'effort', values: ['medium'] }] },
+      { id: 'three', options: [choice, choice] },
+    ];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(reply(id, { structuredContent: { providers: [
+      { ...account, driverKind: 'opencode', models },
+      { ...account, providerInstanceId: 'other', models },
+    ] } }));
+  });
+  const { providers } = await readAgentCatalog(origin, token);
+  expect(providers[0]?.models.map((m) => m.variants)).toEqual([['low', 'high', 'fast'], undefined, undefined]);
+  expect(providers[0]?.models.map((m) => m.effort?.id)).toEqual([undefined, 'effort', undefined]);
+  expect(providers[1]?.models.every((m) => !m.variants)).toBe(true);
 });
 
 it('reads JSON text and augments a truncated second account even when the first offers that model', async () => {

@@ -1,34 +1,33 @@
 import {
-  MAX_SUBAGENT_ROLES,
-  MAX_SUBAGENTS,
+  AUTO_MODEL,
   PROVIDER_DEFAULT,
   affectsThreadSelection,
   checkAgent,
   continuationChanges,
   continuationIssue,
+  isStrictMode,
   resolveAgentSettings,
   resolveSubagents,
-  subagentIssue,
+  subagentModels,
   type AgentSettings,
   type BoardSettings,
   type ResolvedAgent,
-  type ResolvedSubagents,
   type SettingSource,
-  type SubagentMode,
   type T3ModelCatalogView,
   type TaskDetailView,
   type TaskView,
 } from '@t3-orchestra/shared';
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import { ChevronDown, Copy, RefreshCw } from 'lucide-react';
 import { useId } from 'react';
+import { toast } from 'sonner';
 import { useAgentModels } from '@/api/settings';
-import { MoreModels, useAccountModels } from '@/components/AccountModels';
+import { MoreModels, pickerCatalog, useAccountModels } from '@/components/AccountModels';
 import { ClassicExecutorPicker } from '@/components/ClassicExecutorPicker';
 import { Field } from '@/components/fields';
 import { providerLabel } from '@/components/ModelSelect';
+import { SubagentFields } from '@/components/SubagentFields';
 import { BackgroundModeCheckbox } from '@/components/tasks/BackgroundModeCheckbox';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
@@ -38,14 +37,40 @@ type Edit = (patch: AgentSettings) => void;
 
 const INHERIT = '$inherit';
 const SOURCE = { board: 'Board', task: 'Task', default: 'Default' };
-const MODES: Record<SubagentMode, string> = {
-  default: 'No instructions',
-  'ask-off': 'Ask for no subagents · advisory',
-  instruction: 'Agent instruction · advisory',
-  off: 'Off · unavailable',
-  managed: 'Managed by T3 · unavailable',
-};
 
+function StrictSetup({ setup }: { setup: NonNullable<NonNullable<T3ModelCatalogView['strict']>['setup']> }) {
+  const copy = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success('Copied');
+    } catch {
+      toast.error('Select the path and copy it manually.');
+    }
+  };
+  return (
+    <details className="min-w-0 rounded-md border border-border p-2 text-xs">
+      <summary className="cursor-pointer font-medium">Connect Orchestra to T3 Code</summary>
+      <div className="mt-2 grid gap-2 text-muted-foreground">
+        {!setup.built && <p>Run <code>pnpm build</code> in the Orchestra folder first.</p>}
+        <p>In T3 Code, open Settings → Providers → Add provider → Set up manually → Run a local command.
+          Name it Orchestra Strict and enter these values without quotes.</p>
+        {([['Command', setup.binary], ['Argument', setup.entry]] as const).map(([label, value]) => (
+          <div key={label} className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <p>{label}</p>
+              <code className="select-all text-foreground [overflow-wrap:anywhere]">{value}</code>
+            </div>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label={`Copy ACP ${label}`} onClick={() => copy(value)}>
+              <Copy />
+            </Button>
+          </div>
+        ))}
+        <p>Wait for T3 to discover the model, then refresh T3 models above. Standard Codex and Claude Code logins
+          are detected automatically. Additional profiles use <code>strict-agents.json</code>.</p>
+      </div>
+    </details>
+  );
+}
 function hint(source: SettingSource, effective: string) {
   return <span className="block text-[11px] leading-tight [overflow-wrap:anywhere]">{SOURCE[source]} · {effective}</span>;
 }
@@ -83,36 +108,33 @@ function Choice({ label, value, onChange, onOpenChange, options, inherited, effe
   );
 }
 
-function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }: {
+function RoleFields({ agent, raw, catalog, task, configure, strict, disabled, onChange }: {
   agent: ResolvedAgent;
   raw: AgentSettings;
   catalog?: T3ModelCatalogView;
   task: boolean;
   configure: boolean | 'either';
+  strict: boolean;
   disabled?: boolean;
   onChange: Edit;
 }) {
-  const prefix = agent.role === 'task' ? 'executor' : agent.role === 'review' ? 'reviewer' : 'subagent';
+  const prefix = agent.role === 'task' ? 'executor' : 'reviewer';
   const provider = `${prefix}Provider` as const;
   const model = `${prefix}Model` as const;
   const effort = `${prefix}Effort` as const;
-  const advisory = agent.role === 'subagent';
-  const shared = !advisory && !task;
   const inherited = task ? 'Board default' : 'Shared default';
   // Even when effort is stale the user needs the current account/model to repair it.
-  const pair = checkAgent({ ...agent, legacy: false, effort: null }, catalog, 'instruction');
+  const pair = strict ? agent : checkAgent({ ...agent, legacy: false, effort: null }, catalog, 'instruction');
   const account = catalog?.providers.find((p) => p.id === (pair.provider ?? catalog.defaultProvider));
   const list = useAccountModels(account);
   const entry = list.models.find((m) => m.slug === pair.model);
   const providerDefault = { value: PROVIDER_DEFAULT, label: 'Provider default' };
-  const available = advisory || (configure !== false && catalog?.capabilities?.configureOptions) ||
+  const available = strict || (configure !== false && catalog?.capabilities?.configureOptions) ||
     (configure !== true && catalog?.capabilities?.startOptions);
   const choices = available && account?.status === 'ready' && !entry?.unavailable ? entry?.effort?.values : undefined;
-  const noProvider = advisory ? 'No preference' : 'Project default';
-  const defaultProvider = { value: PROVIDER_DEFAULT, label: noProvider };
-  const options = (option: SelectOption<string>) => task || shared ? [option] : [];
-  const title = agent.role === 'task' ? 'Executor' : agent.role === 'review' ? 'Reviewer' : 'Subagent';
-  const unknownLabel = agent.legacy ? 'saved' : !catalog ? 'unverified' : 'unavailable';
+  const noProvider = 'Project default';
+  const title = agent.role === 'task' ? 'Executor' : 'Reviewer';
+  const unknownLabel = !strict && agent.legacy ? 'saved' : !catalog ? 'unverified' : 'unavailable';
   const selectModel = (v: string | null) => onChange({ [model]: v });
   return (
     <div role="group" aria-label={title} className="grid min-w-0 gap-2 @min-[28rem]:grid-cols-3">
@@ -122,9 +144,9 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
         unknownLabel={unknownLabel}
         onChange={(v) => onChange({ [provider]: v })}
         disabled={disabled}
-        inherited={task || shared ? inherited : noProvider}
+        inherited={inherited}
         options={[
-          ...options(defaultProvider),
+          { value: PROVIDER_DEFAULT, label: noProvider, disabled: strict },
           ...(catalog?.providers ?? []).map((p) => ({
             value: p.id,
             label: providerLabel(p),
@@ -141,9 +163,9 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
         onChange={selectModel}
         onOpenChange={(open) => { if (open) list.expand(); }}
         disabled={disabled || (!account && !raw[model] && !agent.model)}
-        inherited={task || shared ? inherited : providerDefault.label}
+        inherited={inherited}
         options={[
-          ...options(providerDefault),
+          { ...providerDefault, disabled: strict },
           ...list.models.filter((m) => !m.hidden || m.slug === pair.model).map((m) => ({
             value: m.slug,
             label: m.unavailable ? `${m.name} · unavailable` : m.name,
@@ -182,91 +204,6 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   );
 }
 
-function SubagentFields({ agent, raw, task, catalog, onChange }: {
-  agent: ResolvedSubagents;
-  raw: AgentSettings;
-  task: boolean;
-  catalog?: T3ModelCatalogView;
-  onChange: Edit;
-}) {
-  const id = useId();
-  const instruction = agent.mode === 'instruction';
-  const board = 'Board default';
-  return (
-    <section aria-label="Subagents" className="grid min-w-0 gap-2">
-      <h4 className="text-xs font-semibold">Subagents</h4>
-      <div className={cn('grid gap-2', instruction && '@min-[28rem]:grid-cols-[2fr_1fr]')}>
-        <Choice
-          label="Subagent mode"
-          value={raw.subagentMode}
-          onChange={(v) => onChange({ subagentMode: v as SubagentMode | null })}
-          inherited={task ? board : 'No instructions'}
-          options={Object.entries(MODES).filter(([key]) => task || key !== 'default' || raw.subagentMode === key).map(([value, label]) => ({
-            value, label: value === 'default' ? 'Default · no instructions' : label, disabled: value === 'off' || value === 'managed',
-          }))}
-          source={agent.modeSource}
-          effective={MODES[agent.mode]}
-        />
-        {instruction && (
-          <Choice
-            label="Max subagents"
-            value={raw.maxSubagents?.toString()}
-            onChange={(v) => onChange({ maxSubagents: v === PROVIDER_DEFAULT || v == null ? v : Number(v) })}
-            inherited={task ? board : 'No count requested'}
-            options={[
-              ...(task ? [{ value: PROVIDER_DEFAULT, label: 'No count requested' }] : []),
-              ...Array.from({ length: MAX_SUBAGENTS }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
-            ]}
-            effective={agent.maxSubagents == null ? 'No count requested' : `${agent.maxSubagents} total`}
-            source={agent.maxSource}
-          />
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Orchestra cannot disable or limit native subagents or T3 delegation. Parallel limits cards. AI review is separate.
-      </p>
-      {instruction && (
-        <>
-          <p className="text-xs text-warning">
-            Advisory only. The executor gets a text request for a total per turn. T3 does not guarantee the count, account or model.
-          </p>
-          <RoleFields agent={agent} raw={raw} catalog={catalog} task={task} configure={false} onChange={onChange} />
-          <Field
-            htmlFor={id}
-            label="Roles (optional)"
-            hint={hint(agent.rolesSource, agent.roles || 'No roles requested')}
-            className="min-w-0 gap-1"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <Input
-                id={id}
-                className="h-7 min-w-32 flex-1 text-xs"
-                value={raw.subagentRoles ?? ''}
-                maxLength={MAX_SUBAGENT_ROLES}
-                placeholder={task && raw.subagentRoles == null ? board : 'e.g. tests, accessibility'}
-                onChange={(e) => onChange({ subagentRoles: e.target.value })}
-              />
-              {task && (
-                <>
-                  <Button size="xs" variant="ghost" disabled={raw.subagentRoles === ''} onClick={() => onChange({ subagentRoles: '' })}>
-                    No roles
-                  </Button>
-                  <Button size="xs" variant="ghost" disabled={raw.subagentRoles == null} onClick={() => onChange({ subagentRoles: null })}>
-                    {board}
-                  </Button>
-                </>
-              )}
-            </div>
-          </Field>
-        </>
-      )}
-      {agent.mode === 'ask-off' && (
-        <p className="text-xs text-warning">Advisory only. The prompt asks the executor to work alone. T3 does not enforce this.</p>
-      )}
-    </section>
-  );
-}
-
 /** Old task overrides still appear as editable choices. Only the fields edited here go in a PATCH. */
 export function taskAgentChoices(task: Task): AgentSettings {
   return {
@@ -280,9 +217,10 @@ export function taskAgentChoices(task: Task): AgentSettings {
 
 /** Compare only edited keys. Missing keys stay untouched when an SSE update arrives during editing. */
 export function agentPatch(base: AgentSettings | null | undefined, draft: AgentSettings): AgentSettings {
-  return Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
-    (value ?? null) !== (base?.[key as keyof AgentSettings] ?? null),
-  ));
+  return Object.fromEntries(Object.entries(draft).filter(([key, value]) => {
+    const saved = base?.[key as keyof AgentSettings] ?? null;
+    return Array.isArray(value) ? JSON.stringify(value) !== JSON.stringify(saved) : (value ?? null) !== saved;
+  }));
 }
 
 /** Shared by board defaults, New task and the drawer. Every edit remains local until its form saves. */
@@ -295,33 +233,43 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
   onClassicChange?: (enabled: boolean) => void;
 }) {
   const raw: AgentSettings = task ? taskAgentChoices(task) : board.agentSettings ?? {};
-  const executor = resolveAgentSettings(board, classic ? {
+  const subs = resolveSubagents(board, task ?? null);
+  const reviewSubs = resolveSubagents(board, task ?? null, 'review');
+  const strict = isStrictMode(subs.mode);
+  const strictReview = isStrictMode(reviewSubs.mode);
+  const executor = resolveAgentSettings(board, classic && !strict ? {
     providerOverride: raw.executorProvider, modelOverride: raw.executorModel,
   } : task ?? null, 'task');
-  const showClassic = onClassicChange && task && (classic ||
+  const showClassic = !strict && onClassicChange && task && (classic ||
     (!task.threadId && executor.legacy && resolveAgentSettings(board, null, 'task').legacy));
   const reviewer = resolveAgentSettings(board, task ?? null, 'review');
-  const subs = resolveSubagents(board, task ?? null);
-  const { query, refresh, models } = useAgentModels([executor.model, reviewer.model, subs.model]);
+  const { query, refresh, models } = useAgentModels([
+    executor.model, reviewer.model, ...subagentModels(subs), ...subagentModels(reviewSubs),
+  ]);
   const unavailable = query.isError || (refresh.isError && refresh.submittedAt >= query.dataUpdatedAt);
   const catalog = unavailable ? undefined : query.data;
+  const executorCatalog = pickerCatalog(catalog, strict);
+  const reviewCatalog = strict === strictReview ? executorCatalog : pickerCatalog(catalog, strictReview);
   const searching = query.isFetching || refresh.isPending;
   const previous = task?.runs?.findLast((r) =>
     r.threadRole === 'task' && r.threadId === task.threadId && affectsThreadSelection(r.agentRun),
   )?.agentRun;
-  const changes = task?.threadId ? continuationChanges(executor, previous, task.pendingAgentReset) : [];
+  const changes = task?.threadId ? continuationChanges(executor, previous, task.pendingAgentReset, subs.mode) : [];
+  const leavingStrict = !strict && !!previous?.subagents && isStrictMode(previous.subagents.mode);
   const configure = changes.length > 0;
   const keep = !!task?.threadId && !configure;
   const next = checkAgent(executor, catalog, keep ? 'instruction' : configure ? 'configure' : 'start');
-  const nextError = classic || (executor.legacy && !configure) ? null : next.error ?? continuationIssue(executor, changes);
-  const retry = task?.stage === 'failed' && task.threadId ? checkAgent(executor, catalog, 'start') : null;
+  const nextError = strict || classic || (executor.legacy && !configure) ? null : next.error ?? continuationIssue(executor, changes);
+  const retry = !strict && task?.stage === 'failed' && task.threadId ? checkAgent(executor, catalog, 'start') : null;
   const disabledReview = !board.aiReview || !!raw.skipAiReview;
   const trivial = task?.complexity === 'trivial' && board.skipReviewForTrivial;
   const review = checkAgent(reviewer, catalog, 'start');
-  const subError = subagentIssue(subs, catalog);
+  const waiting = query.isPending || query.isPlaceholderData;
+  const auto = [subs, reviewSubs].some((s) => (s.mode === 'instruction' || s.mode === 'managed') && s.targets?.some((t) => t.model === AUTO_MODEL));
+  const advisory = [subs, reviewSubs].some((s) => s.mode === 'instruction' || s.mode === 'ask-off');
   const inactiveSubError = subs.mode !== 'instruction' && (raw.subagentProvider || raw.subagentModel || raw.subagentEffort)
     ? checkAgent(subs, catalog, 'instruction').error : null;
-  const inactiveReviewError = disabledReview && (raw.reviewerProvider || raw.reviewerModel || raw.reviewerEffort) && review.error;
+  const inactiveReviewError = !strictReview && disabledReview && (raw.reviewerProvider || raw.reviewerModel || raw.reviewerEffort) && review.error;
   return (
     <fieldset disabled={disabled} className="@container grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -334,13 +282,14 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
       {unavailable && (
         <p role="alert" className="text-xs text-warning">
           The T3 MCP catalog is unavailable. Saved selections are kept. Reconnect and refresh to use advanced options.
-          {executor.legacy && !configure && ' Classic selections still use the original launcher.'}
+          {!strict && executor.legacy && !configure && ' Classic selections still use the original launcher.'}
         </p>
       )}
-      {classic ? (
+      {classic && !strict ? (
         <ClassicExecutorPicker board={board} raw={raw} onChange={onChange} />
       ) : (
-        <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={retry ? 'either' : !!task?.threadId} onChange={onChange} />
+        <RoleFields agent={executor} raw={raw} catalog={executorCatalog} strict={strict}
+          task={!!task} configure={retry ? 'either' : !!task?.threadId} onChange={onChange} />
       )}
       {showClassic && (
         <Button size="xs" variant="link" className="justify-self-start px-0" onClick={() => onClassicChange(!classic)}>
@@ -348,13 +297,15 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
         </Button>
       )}
       <p className="text-xs text-muted-foreground">
-        {keep ? 'Send keeps the current T3 thread settings, including manual choices.'
+        {strict ? 'Orchestra checks the saved executor and worker choices before each turn.'
+          : leavingStrict ? 'To leave strict mode, choose an executor account and model. Orchestra will switch the thread before sending.'
+          : keep ? 'Send keeps the current T3 thread settings, including manual choices.'
           : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. If the account, model or other options conflict, check the thread in T3 first.`
           : 'Start and Auto-run use the saved selection on the first turn.'}
         {task?.stage === 'failed' && ' Retry fresh starts a new thread using the saved selection.'}
-        {executor.legacy && !keep && !configure && !classic && !!executor.provider !== !!executor.model &&
+        {!strict && !leavingStrict && executor.legacy && !keep && !configure && !classic && !!executor.provider !== !!executor.model &&
           ' Orchestra resolves the missing part of this classic selection at launch.'}
-        {next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}
+        {!strict && next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}
       </p>
       {task && (
         <BackgroundModeCheckbox
@@ -363,19 +314,39 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
           onChange={(backgroundMode) => onChange({ backgroundMode })}
         />
       )}
-      <details className="group min-w-0 border-t border-border pt-2">
+      <section aria-label="Subagents" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-t border-border pt-2">
+        <SubagentFields parent="task" parentAgent={executor} agent={subs} raw={raw} defaults={task && board.agentSettings}
+          catalog={executorCatalog} task={!!task} waiting={waiting}
+          onChange={(patch) => {
+            if (classic && patch.subagentMode && isStrictMode(patch.subagentMode)) onClassicChange?.(false);
+            onChange(patch);
+          }} />
+        <SubagentFields parent="review" parentAgent={reviewer} agent={reviewSubs} raw={raw} defaults={task && board.agentSettings}
+          catalog={reviewCatalog} task={!!task} onChange={onChange} waiting={waiting} reviewSkipped={disabledReview || trivial} />
+        {(strict || strictReview) && catalog?.strict?.setup && <StrictSetup setup={catalog.strict.setup} />}
+        {(strict || strictReview) && catalog?.strict?.provider && (
+          <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            Orchestra ACP instance · <code className="select-all">{catalog.strict.provider}</code>
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">
+          {strict || strictReview ? 'Strict stages use Orchestra ACP without shell commands or MCP tools. Helpers run one at a time. '
+            : 'Use Strict to enforce the list or block delegation for a stage. '}
+          {auto && 'Auto selects a model and effort for each subtask within the chosen account. '}
+          {advisory && 'Without Strict, T3 receives choices and limits as instructions only.'}
+        </p>
+      </section>
+      <details className="group min-w-0 border-t border-border pt-2" open={strictReview || undefined}>
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-xs font-medium">
           <ChevronDown className="size-3.5 -rotate-90 group-open:rotate-0" />
-          Advanced
+          AI review
           <span className="min-w-0 font-normal text-muted-foreground [overflow-wrap:anywhere]">
-            Subagents · {MODES[subs.mode]} / AI review · {disabledReview ? 'Off' : trivial ? 'Skipped for trivial'
+            {disabledReview ? 'Off' : trivial ? 'Skipped for trivial'
               : reviewer.model ?? (reviewer.provider ? 'Provider default' : 'Project default')}
           </span>
         </summary>
         <div className="mt-3 grid min-w-0 gap-3">
-          <SubagentFields agent={subs} raw={raw} catalog={catalog} task={!!task} onChange={onChange} />
-          <section aria-label="AI review" className="grid min-w-0 gap-2 border-t border-border pt-3">
-            <h4 className="text-xs font-semibold">AI review</h4>
+          <section aria-label="AI review" className="grid min-w-0 gap-2">
             {task && (
               <Choice
                 label="Skip AI review"
@@ -388,11 +359,12 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
                 effective={!board.aiReview ? 'AI review is off' : raw.skipAiReview ? 'Skipped' : trivial ? 'Skipped for trivial tasks' : 'Review enabled'}
               />
             )}
-            <RoleFields agent={reviewer} raw={raw} catalog={catalog} task={!!task} configure={false} disabled={disabledReview} onChange={onChange} />
+            <RoleFields agent={reviewer} raw={raw} catalog={reviewCatalog} strict={strictReview}
+              task={!!task} configure={false} disabled={disabledReview && !strictReview} onChange={onChange} />
             <p className="text-xs text-muted-foreground">
               {disabledReview ? 'AI review is off. Reviewer settings are kept.'
                 : 'AI review starts its own thread. The executor handles fixes.'}
-              {review.effortKey && !disabledReview && <> Effort sent as <code>{review.effortKey}={review.effort}</code>.</>}
+              {!strictReview && review.effortKey && !disabledReview && <> Effort sent as <code>{review.effortKey}={review.effort}</code>.</>}
             </p>
           </section>
         </div>
@@ -401,11 +373,10 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
         <div aria-live="polite" className="grid gap-1 text-xs text-warning empty:hidden [overflow-wrap:anywhere]">
           {nextError && <p>{retry ? 'Resume' : 'Executor'} · {nextError}</p>}
           {retry?.error && <p>Retry fresh · {retry.error}</p>}
-          {subError && <p>Subagents · {subError}</p>}
-          {!disabledReview && !reviewer.legacy && review.error && <p>AI review · {review.error}</p>}
+          {!strictReview && !disabledReview && !reviewer.legacy && review.error && <p>AI review · {review.error}</p>}
           {inactiveSubError && (
             <div>
-              <p>Inactive subagent preferences · {inactiveSubError} Choose Agent instruction to edit them.</p>
+              <p>Inactive worker preferences · {inactiveSubError} Enable worker subagents to edit them.</p>
               <Button size="xs" variant="outline" onClick={() => onChange({ subagentProvider: null, subagentModel: null, subagentEffort: null })}>
                 Reset subagent selection
               </Button>

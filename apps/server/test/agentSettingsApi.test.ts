@@ -133,6 +133,41 @@ describe('agent settings API', () => {
     read.mockRestore();
   });
 
+  it('round-trips separate subagent lists and checks exact pairs, even for a later entry or inactive role', async () => {
+    const workers = [
+      { provider: 'codex', model: 'gpt-5.5', effort: 'low' },
+      { provider: 'codex', model: 'gpt-5.5-mini' },
+      { provider: 'claudeAgent', model: '$auto' },
+    ];
+    const reviewers = [{ provider: 'codex-work', model: '$auto' }, { provider: 'claudeAgent', model: 'claude-sonnet-5-5' }];
+    const settings = { subagentMode: 'instruction', subagentTargets: workers, reviewerSubagentMode: 'instruction',
+      reviewerSubagentTargets: reviewers, maxReviewerSubagents: 1, reviewerSubagentRoles: 'Architecture' };
+    await call('PATCH', board, { agentSettings: settings });
+    expect((await call('GET', board)).agentSettings).toEqual(settings);
+    const created = await call('POST', `${board}/tasks`, { title: 'New card', agentSettings: settings });
+    const task = `/api/tasks/${created.id}`;
+    expect((await call('GET', task)).agentSettings).toEqual(settings);
+    for (const bad of [
+      { reviewerSubagentTargets: [...reviewers, { provider: 'codex-work', model: 'gpt-5.5', effort: 'low' }] },
+      { subagentTargets: [...workers, { provider: 'codex-work', model: 'gpt-5.5-mini' }] },
+      { subagentTargets: [{ provider: 'missing', model: '$auto' }] },
+      { reviewerSubagentMode: 'ask-off', reviewerSubagentTargets: [{ provider: 'missing', model: '$auto' }] },
+      { reviewerSubagentMode: 'managed' },
+      { subagentTargets: [{ provider: 'codex', model: '$auto', effort: 'high' }] },
+    ]) await call('PATCH', task, { title: 'Invalid', agentSettings: bad }, 400);
+    expect(await call('GET', task)).toMatchObject({ title: 'New card', agentSettings: settings });
+    const read = vi.spyOn(h.fake, 'agentCatalog').mockRejectedValue(new Error('offline'));
+    await call('PATCH', task, { agentSettings: { reviewerSubagentMode: 'ask-off' } });
+    expect(read).not.toHaveBeenCalled();
+    expect((await call('GET', task)).agentSettings).toEqual({ ...settings, reviewerSubagentMode: 'ask-off' });
+    await call('PATCH', task, { agentSettings: { reviewerSubagentMode: 'instruction' } }, 400);
+    read.mockRestore();
+    await call('PATCH', task, { agentSettings: { reviewerSubagentTargets: null, subagentTargets: null } });
+    expect(h.view(created.id).agentSettings).toMatchObject({ reviewerSubagentMode: 'ask-off', subagentMode: 'instruction' });
+    expect(h.view(created.id).agentSettings).not.toHaveProperty('subagentTargets');
+    expect(h.view(created.id).agentSettings).not.toHaveProperty('reviewerSubagentTargets');
+  });
+
   it('persists background mode only on its task and accepts sparse edits without model discovery', async () => {
     const read = vi.spyOn(h.ctx.t3, 'agentCatalog');
     const settings = { backgroundMode: true, skipAiReview: true };

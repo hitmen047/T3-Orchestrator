@@ -16,6 +16,7 @@ import { usePatchSettings, useT3Models } from '@/api/settings';
 import { AgentSettingsFields, agentPatch } from '@/components/AgentSettingsFields';
 import { FieldRow, NumberInput, SwitchRow } from '@/components/fields';
 import { ModelSelect, modelsOf, ProviderSelect } from '@/components/ModelSelect';
+import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 
@@ -91,7 +92,7 @@ function AgentDefaults({ value }: { value: BoardSettings }) {
       {(patch.isPending || Object.keys(agentSettings).length > 0) && (
         <div className="mt-3 flex justify-end gap-1.5">
           <Button size="xs" variant="ghost" disabled={patch.isPending} onClick={() => setDraft({})}>Cancel</Button>
-          <Button size="xs" disabled={patch.isPending} onClick={() =>
+          <Button size="xs" disabled={patch.isPending || incompleteSubagents(agentSettings)} onClick={() =>
             patch.mutate({ boardDefaults: { agentSettings } }, { onSuccess: () => setDraft({}) })
           }>Save agent defaults</Button>
         </div>

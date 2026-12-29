@@ -1,10 +1,13 @@
 // Capture the request in the run transaction. Subsequent I/O uses that snapshot, never live board fields.
 import {
-  affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, runOrdinal, subagentIssue, threadStatusGroup,
+  AUTO_MODEL, STRICT_MODEL, affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, isStrictMode, needsSubagentCatalog,
+  resolveAgentSettings, resolveSubagents, runOrdinal, subagentIssue, subagentModels, threadStatusGroup,
   type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
 } from '@t3-orchestra/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { boards, runs, tasks, type RunRow, type TaskRow } from '../db/schema.ts';
+import { loadAgentCatalog } from '../strict/accounts.ts';
+import { matchesRunMessage, prepareStrict } from '../strict/controller.ts';
 import { nextThreadSelection, observedSelection, verifySelection } from '../t3/agentOptions.ts';
 import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
@@ -19,8 +22,28 @@ const BACKGROUND_INSTRUCTION = [
   'Wait for results. If a step would interfere with the user, skip it and explain why. Treat any skipped required check as a blocker.',
 ].join(' ');
 
-function subagentInstruction(s?: ResolvedSubagents): string {
+function subagentInstruction(s: ResolvedSubagents | undefined, review: boolean): string {
   if (!s || (s.mode !== 'instruction' && s.mode !== 'ask-off')) return '';
+  if (s.mode === 'instruction' && s.targets) {
+    const choices = s.targets.map(({ provider, model, effort, variant }) => {
+      const account = `- providerInstanceId ${JSON.stringify(provider)}, `;
+      if (model === AUTO_MODEL) return account + 'Auto — choose a specific available model and reasoning level on this account suited to the subtask';
+      const option = variant ? 'target.options.variant = ' + JSON.stringify(variant)
+        : effort ? 'reasoning effort ' + JSON.stringify(effort) : 'provider default (target.options = {})';
+      return account + `model ${JSON.stringify(model)}, ${option}`;
+    });
+    return [
+      'Subagents (advisory): ' + (review
+        ? 'Delegate only read-only review checks with role "review". Give each reviewer the exact worktree path and the same read-only rules. Never ask them to edit files. Verify findings and give the final verdict yourself.'
+        : 'Delegate only worker subtasks for implementation, investigation or testing. Leave independent review to the separate AI review stage.'),
+      s.maxSubagents && `Use at most ${s.maxSubagents} subagents total this turn (native and T3 combined).`,
+      s.roles && `Requested specialties: ${s.roles}`,
+      'For this turn only, select the best fit for each delegated subtask from the allowed choices below. These are alternatives. Do not start every choice by default.',
+      ...choices,
+      'Check orchestrator_capabilities before delegating. Use delegate_task with the exact target.providerInstanceId and target.model. For an explicit effort, set the listed option key for that account and model in target.options.',
+      'Stay within the listed accounts and model choices. If none can be used, say so and do the work yourself. Forbid further delegation and wait for all results before replying.',
+    ].filter(Boolean).join('\n') + '\n\n';
+  }
   const request = s.mode === 'ask-off'
     ? 'Please work alone. Do not use native subagents or T3 delegation.'
     : [
@@ -36,8 +59,8 @@ function subagentInstruction(s?: ResolvedSubagents): string {
 }
 
 // Apply once after rendering (including user templates), leaving the response contract at the end.
-function promptPrefix({ backgroundMode, subagents }: AgentRunSnapshot): string {
-  return (backgroundMode ? BACKGROUND_INSTRUCTION + '\n\n' : '') + subagentInstruction(subagents);
+function promptPrefix({ backgroundMode, subagents, requested }: AgentRunSnapshot): string {
+  return (backgroundMode ? BACKGROUND_INSTRUCTION + '\n\n' : '') + subagentInstruction(subagents, requested.role === 'review');
 }
 
 function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
@@ -76,11 +99,12 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   const board = tx.select().from(boards).where(eq(boards.id, row.boardId)).get()!;
   const task = tx.select().from(tasks).where(eq(tasks.id, row.taskId)).get()!;
   const requested = resolveAgentSettings(board, task, row.threadRole);
-  const subagents = row.threadRole === 'task' ? resolveSubagents(board, task) : undefined;
+  const children = resolveSubagents(board, task, row.threadRole);
+  const subagents = row.threadRole === 'review' && children.mode === 'default' ? undefined : children;
   const previous = row.threadId ? previousSelection(tx, task.id, row.threadId) : null;
   const reset = task.agentSettings?.pendingReset;
   const pending = row.threadId && reset?.threadId === row.threadId ? reset : undefined;
-  const changes = row.threadId ? continuationChanges(requested, previous, pending?.fields) : [];
+  const changes = row.threadId ? continuationChanges(requested, previous, pending?.fields, children.mode) : [];
   const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
   if (task.agentSettings?.backgroundMode === true) row.agentRun.backgroundMode = true;
@@ -165,7 +189,7 @@ async function idleThread(ctx: EngineContext, run: RunRow): Promise<ThreadDetail
 
 function guardedSettings(snapshot: RunRow['agentRun'] | undefined) {
   return !!snapshot && (!snapshot.requested.legacy || snapshot.action === 'configure' || !!snapshot.backgroundMode ||
-    snapshot.subagents?.mode === 'instruction' || snapshot.subagents?.mode === 'ask-off');
+    isStrictMode(snapshot.subagents?.mode) || snapshot.subagents?.mode === 'instruction' || snapshot.subagents?.mode === 'ask-off');
 }
 
 /** Unchanged legacy sends keep Orchestra's original queuing behavior. */
@@ -199,14 +223,12 @@ export function needsTurnIdentity(run: RunRow) {
 export function firstTurnId(run: RunRow, messages: ThreadMessage[]): string | null {
   const first = messages.find((m) => m.role === 'user');
   if (!run.launch || !first?.runId || (runOrdinal(first.runId) ?? 1) !== 1) return null;
-  const prompt = run.promptText.trim();
-  const text = first.text.trim();
-  return text === prompt || text === run.launch.title + '\n\n' + prompt ? first.runId : null;
+  return matchesRunMessage(run, first.text) ? first.runId : null;
 }
 
-async function freshCatalog(ctx: EngineContext, ...models: (string | null | undefined)[]): Promise<T3ModelCatalogView> {
+async function freshCatalog(ctx: EngineContext, strict: boolean, ...models: (string | null | undefined)[]) {
   try {
-    return await ctx.t3.agentCatalog(true, models.filter((m): m is string => !!m));
+    return await loadAgentCatalog(ctx, true, models, strict);
   } catch {
     throw new Error('Could not verify the current T3 catalog. Reconnect, refresh the models and try again.');
   }
@@ -217,18 +239,25 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   const snapshot = run.agentRun;
   if (!snapshot) return {};
   const { requested, action, changes, subagents } = snapshot;
-  const checkChildren = subagents?.mode === 'instruction' && (subagents.provider || subagents.model || subagents.effort);
+  const checkChildren = subagents && needsSubagentCatalog(subagents);
+  const childModels = checkChildren ? subagentModels(subagents) : [];
   const checkAccount = !requested.legacy && (requested.provider || requested.model || requested.effort);
-  let catalog = checkAccount || action === 'configure' || checkChildren
-    ? await freshCatalog(ctx, requested.model, checkChildren ? subagents?.model : null, snapshot.previousEffort?.model)
+  const strict = isStrictMode(subagents?.mode);
+  const loaded = checkAccount || action === 'configure' || checkChildren
+    ? await freshCatalog(ctx, strict, requested.model, snapshot.previousEffort?.model, ...childModels)
     : undefined;
-  if (subagents) {
-    const error = subagentIssue(subagents, catalog);
+  let catalog = loaded?.catalog;
+  const validateChildren = () => {
+    if (!subagents) return;
+    const error = subagentIssue(subagents, catalog, requested.role === 'review' ? 'review' : 'task');
     if (error) throw new Error(error);
-  }
-  const selection = requested.legacy
-    ? { provider: requested.provider, model: requested.model }
-    : checkAgent(requested, catalog, action === 'continue' ? 'instruction' : action);
+  };
+  validateChildren();
+  const plan = strict ? await prepareStrict(ctx, run, catalog!, loaded?.bindings) : undefined;
+  const agent = plan ? { ...requested, provider: plan.provider, model: STRICT_MODEL, effort: null, legacy: false } : requested;
+  const selection = agent.legacy
+    ? { provider: agent.provider, model: agent.model }
+    : checkAgent(agent, catalog, action === 'continue' ? 'instruction' : action);
   if ('error' in selection && selection.error) throw new Error(selection.error);
   recordAgentRun(ctx, run, { status: 'prepared' });
 
@@ -244,7 +273,8 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     // A partial legacy pair is completed by the old adapter. Only record known CLI arguments.
     recordAgentRun(ctx, run, {
       status: 'sending', sent: sent.provider && sent.model ? sent : undefined,
-      ...(!requested.legacy && catalog?.capabilities?.configure && { canReadSelection: true }),
+      ...(!agent.legacy && catalog?.capabilities?.configure && { canReadSelection: true }),
+      ...(plan && { strict: await ctx.strict.register(ctx, run, plan) }),
     });
     return {
       provider: sent.provider, model: sent.model,
@@ -259,9 +289,11 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     checkThreadPair(initial, current);
     const account = catalog.providers.find((p) => p.id === current.provider);
     if (account?.omittedModels && !account.models.some((m) => m.slug === current.model)) {
-      catalog = await freshCatalog(ctx, requested.model, current.model, checkChildren ? subagents?.model : null);
+      catalog = (await freshCatalog(ctx, strict, requested.model, current.model, ...childModels)).catalog;
+      validateChildren();
     }
-    const target = nextThreadSelection(current, requested, changes!, catalog, snapshot.previousEffort);
+    const target = nextThreadSelection(current, agent, changes!, catalog, snapshot.previousEffort);
+    if (plan) verifySelection({ provider: plan.provider, model: STRICT_MODEL, options: [] }, target);
     const key = reasoningKey(catalog, target);
     checkThreadPair(await idleThread(ctx, run), current);
     recordAgentRun(ctx, run, { configureTarget: observedSelection(target, key) });
@@ -272,7 +304,11 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   } else if (guardedSend(run)) {
     // This is a read only. An unchanged board selection does not override manual changes in T3.
     let confirmed: AgentSelection | undefined;
-    if (catalog?.capabilities?.configure) {
+    if (plan) {
+      const current = await ctx.t3.threadSelection(run.threadId!);
+      verifySelection({ provider: plan.provider, model: STRICT_MODEL, options: [] }, current);
+      confirmed = observedSelection(current);
+    } else if (catalog?.capabilities?.configure) {
       const selection = await ctx.t3.threadSelection(run.threadId!).catch(() => undefined);
       if (selection) confirmed = observedSelection(selection, reasoningKey(catalog, selection));
     }
@@ -280,7 +316,9 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     if (confirmed) checkThreadPair(current, confirmed);
     recordAgentRun(ctx, run, { confirmed: confirmed ?? observedPair(current) });
   }
-  recordAgentRun(ctx, run, { status: 'sending' });
+  recordAgentRun(ctx, run, {
+    status: 'sending', ...(plan && { strict: await ctx.strict.register(ctx, run, plan), sent: selection }),
+  });
   return {};
 }
 
@@ -320,7 +358,7 @@ export async function confirmStart(ctx: EngineContext, run: RunRow, threadId: st
       // Older clients may expose only the provider/model from show.
     }
   }
-  const mismatch = !requested.legacy && (changed || (sent && confirmed && selectionDiffers(sent, confirmed)));
+  const mismatch = (!requested.legacy || !!run.agentRun.strict) && (changed || (sent && confirmed && selectionDiffers(sent, confirmed)));
   recordAgentRun(ctx, run, {
     status: 'sent', confirmed,
     ...(mismatch && { mismatch, reason: 'The settings reported by T3 differ from the request. Check the thread before continuing.' }),

@@ -101,10 +101,10 @@ export function markInstructionSent(ctx: EngineContext, runId: string, id: strin
 }
 
 /** Called by the single reconciler, never by an HTTP handler. A waiting thread must keep
- * its unanswered question. */
+ * its unanswered question. Strict consumes updates inside its own dispatch loop. */
 export async function steerActiveRun(ctx: EngineContext, run: RunRow, thread: ThreadDetail) {
   const update = run.instructionUpdates?.at(-1);
-  if (!update || update.state !== 'pending' || run.agentRun?.mismatch || run.agentRun?.interleaved ||
+  if (!update || update.state !== 'pending' || run.agentRun?.strict || run.agentRun?.mismatch || run.agentRun?.interleaved ||
       thread.status !== 'running' || thread.pendingRequestCount || thread.archived ||
       !thread.activeRunId || thread.activeRunId !== thread.latestRunId || thread.threadId !== run.threadId) return;
   const latest = ctx.db.select({ updates: runs.instructionUpdates }).from(runs).where(eq(runs.id, run.id)).get();

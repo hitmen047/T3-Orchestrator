@@ -2,7 +2,7 @@
 
 T3 Orchestrator is a local Kanban board for [T3 Code](https://t3.codes). You write one goal, a planner agent splits it into tasks, and each task runs as a T3 Code thread in its own git worktree. It tracks tasks through a board, runs an AI review and fix loop, tells you when an agent needs input, and ends with your review and merge.
 
-T3 Orchestrator does not run agents itself. It drives the `t3` CLI of a running T3 Code desktop app.
+T3 Orchestrator drives the `t3` CLI of a running T3 Code desktop app. Optional [Strict mode](docs/strict-mode.md) uses a local ACP provider and the subscription CLIs to enforce the selected agents for each stage. It works with stock T3 Code.
 
 Status: early and experimental. Built and tested on Windows only. Not affiliated with T3 Code or its authors.
 
@@ -11,7 +11,7 @@ Status: early and experimental. Built and tested on Windows only. Not affiliated
 - **Plan:** a planner agent turns one prompt into 3-40 tasks with dependencies and acceptance criteria.
 - **Board:** tasks move through Backlog, Ready, Running, AI Review, Human Review and Done, plus Needs Input and Failed.
 - **Run:** start tasks by hand or turn on Auto-run. The scheduler respects dependencies, a parallel limit, and file overlap.
-- **Agent settings** let boards and individual cards choose executor and AI reviewer accounts, models and reasoning levels. [See the controls and T3 limitations](docs/agent-settings.md).
+- **Agent settings** let boards and individual cards choose executor and AI reviewer accounts, models and reasoning levels. Each stage can also request its own subagents from a list of models or ask the parent to choose per subtask within a specific account. [See the controls and T3 limitations](docs/agent-settings.md).
 - **Isolate:** each task gets its own branch and git worktree.
 - **Review:** a separate AI reviewer checks each task. Blocking findings go back to the task agent for fix rounds.
 - Use **Edit task** to correct the brief or acceptance criteria while work is running. **Guide reviewer** lets you pass on decisions from T3 Code or change how the reviewer checks the work. [How updates reach the agents](docs/agent-settings.md#change-a-task-or-guide-the-reviewer).
@@ -57,6 +57,8 @@ pnpm dev
 
 The API runs on http://127.0.0.1:4417 and the UI on http://localhost:5173. Check http://127.0.0.1:4417/api/health: `serverReachable` must be `true` and `fake` must be `false`.
 
+For enforced choices, build the server once and follow [Connect Orchestra to T3 Code](docs/strict-mode.md#connect-orchestra-to-t3-code). Enable **Strict** separately for workers and reviewers on the card or board. Ordinary T3 runs keep the original prompt-based preferences.
+
 ### Production build
 
 ```sh
@@ -73,7 +75,7 @@ pnpm test
 pnpm typecheck
 ```
 
-The tests use the fake T3 client, temporary git repos, and HTTP guards, so no real agents are needed.
+The default tests use a fake T3 client, scripted CLI responses and temporary git repos. On Windows, `pnpm test:strict:t3` additionally checks the installed T3 CLI and the built ACP provider in a disposable profile, with scripted model responses.
 
 ## Configuration
 

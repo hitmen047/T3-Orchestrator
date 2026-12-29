@@ -8,6 +8,7 @@ import { boards, events, ideaBatches, ideas, insightMessages, tasks } from '../d
 import { boardView, getInsightChatRow, getPlanRow, ideaBatchView, ideaView, insightChatView, insightMessageView, planView, taskView } from '../db/views.ts';
 import type { Notifier } from '../notify/notifier.ts';
 import type { SettingsStore } from '../settings.ts';
+import type { StrictDispatcher } from '../strict/controller.ts';
 import type { HealthMonitor } from '../t3/health.ts';
 import type { T3Client } from '../t3/T3Client.ts';
 import { nowIso } from '../util.ts';
@@ -17,6 +18,7 @@ import type { PromptStore } from './prompts.ts';
 export interface EngineContext {
   db: Db;
   t3: T3Client;
+  strict: StrictDispatcher;
   /** Tasks inside the git merge command, after the last synchronous revision check. */
   merging: Set<string>;
   bus: Bus;

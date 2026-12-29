@@ -8,6 +8,7 @@ import { api } from '@/api/client';
 import { agentPatch } from '@/components/AgentSettingsFields';
 import { BoardSettingsFields, boardSettingsOf, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
+import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -222,7 +223,7 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
         <Button variant="ghost" onClick={onDone}>
           Cancel
         </Button>
-        <Button onClick={save} disabled={patch.isPending || !name.trim()}>
+        <Button onClick={save} disabled={patch.isPending || !name.trim() || incompleteSubagents(changes.agentSettings)}>
           {patch.isPending && <Spinner className="size-3.5 text-primary-foreground" />}
           {dirty ? 'Save changes' : 'Done'}
         </Button>

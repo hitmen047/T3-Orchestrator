@@ -3,13 +3,38 @@ import type { T3ModelCatalogView } from './views.ts';
 
 /** null removes an override. A deliberate provider default masks whatever the board chose. */
 export const PROVIDER_DEFAULT = '$default';
+/** Ask the parent to choose a model for each subtask, strictly within this account. */
+export const AUTO_MODEL = '$auto';
+export const STRICT_MODEL = 'orchestra-strict-v1';
+export const DEFAULT_STRICT_SUBAGENTS = 3;
 export const SUBAGENT_MODES = ['default', 'off', 'managed', 'instruction', 'ask-off'] as const;
 export const MAX_SUBAGENTS = 20;
 export const MAX_SUBAGENT_ROLES = 300;
+export const MAX_MODEL_SEARCHES = 6;
 
 // These are catalog identifiers, never flags. The CLI adapter also validates its final arguments.
 export const CatalogId = z.string().trim().min(1).max(256).regex(/^(?!.* -)[\p{L}\p{N}_@][\p{L}\p{N}._:/@+~#()\[\] -]*$/u);
 const choice = z.union([CatalogId, z.literal(PROVIDER_DEFAULT)]).nullish();
+const count = z.union([z.number().int().min(1).max(MAX_SUBAGENTS), z.literal(PROVIDER_DEFAULT)]).nullish();
+const roles = z.string().trim().max(MAX_SUBAGENT_ROLES).regex(/^[^\u0000-\u001f]+$|^$/).nullish();
+
+export const SubagentTarget = z.strictObject({
+  provider: CatalogId,
+  model: z.union([CatalogId, z.literal(AUTO_MODEL)]),
+  effort: CatalogId.nullish(),
+  variant: CatalogId.nullish(),
+}).refine((row) => !(row.effort && row.variant), 'Choose one model option.')
+  .refine((row) => row.model !== AUTO_MODEL || !(row.effort || row.variant), 'Choose a specific model before setting model options.');
+export type SubagentTarget = z.infer<typeof SubagentTarget>;
+
+export function subagentTargetKey({ provider, model, effort, variant }: SubagentTarget) {
+  return JSON.stringify([provider, model, effort, variant]);
+}
+
+export const SubagentTargets = z.array(SubagentTarget).min(1).max(MAX_SUBAGENTS).refine(
+  (rows) => new Set(rows.map(subagentTargetKey)).size === rows.length,
+  'Remove duplicate subagent choices or choose a different model or effort.',
+);
 
 export const BoardAgentSettings = z.strictObject({
   executorProvider: choice,
@@ -19,11 +44,16 @@ export const BoardAgentSettings = z.strictObject({
   reviewerModel: choice,
   reviewerEffort: choice,
   subagentMode: z.enum(SUBAGENT_MODES).nullish(),
-  maxSubagents: z.union([z.number().int().min(1).max(MAX_SUBAGENTS), z.literal(PROVIDER_DEFAULT)]).nullish(),
+  subagentTargets: SubagentTargets.nullish(),
+  maxSubagents: count,
   subagentProvider: choice,
   subagentModel: choice,
   subagentEffort: choice,
-  subagentRoles: z.string().trim().max(MAX_SUBAGENT_ROLES).regex(/^[^\u0000-\u001f]+$|^$/).nullish(),
+  subagentRoles: roles,
+  reviewerSubagentMode: z.enum(SUBAGENT_MODES).nullish(),
+  reviewerSubagentTargets: SubagentTargets.nullish(),
+  maxReviewerSubagents: count,
+  reviewerSubagentRoles: roles,
 });
 
 export const AgentSettings = BoardAgentSettings.extend({
@@ -34,7 +64,20 @@ export type AgentSettings = z.infer<typeof AgentSettings>;
 export type AgentRole = 'task' | 'review' | 'subagent';
 export type SettingSource = 'task' | 'board' | 'default';
 export type SubagentMode = (typeof SUBAGENT_MODES)[number];
+export function isStrictMode(mode: SubagentMode | undefined) {
+  return mode === 'managed' || mode === 'off';
+}
 export type AgentField = 'provider' | 'model' | 'effort';
+
+/** Each parent owns four independent, inheritable fields. Only workers have legacy single preferences. */
+export const SUBAGENT_KEYS = {
+  task: { mode: 'subagentMode', targets: 'subagentTargets', limit: 'maxSubagents', roles: 'subagentRoles' },
+  review: { mode: 'reviewerSubagentMode', targets: 'reviewerSubagentTargets', limit: 'maxReviewerSubagents', roles: 'reviewerSubagentRoles' },
+} as const;
+
+function hasSingleTarget(settings?: AgentSettings | null) {
+  return settings?.subagentProvider != null || settings?.subagentModel != null || settings?.subagentEffort != null;
+}
 
 export function mergeAgentSettings(base: AgentSettings | null | undefined, patch: AgentSettings | null | undefined): AgentSettings | null {
   const merged = { ...base };
@@ -43,6 +86,12 @@ export function mergeAgentSettings(base: AgentSettings | null | undefined, patch
     if (value === null) delete merged[key];
     else if (value !== undefined) Object.assign(merged, { [key]: value });
   }
+  // The original worker preference and its replacement list are mutually exclusive.
+  if (patch?.subagentTargets) {
+    delete merged.subagentProvider;
+    delete merged.subagentModel;
+    delete merged.subagentEffort;
+  } else if (hasSingleTarget(patch)) delete merged.subagentTargets;
   return Object.keys(merged).length ? merged : null;
 }
 
@@ -59,6 +108,9 @@ export interface ResolvedAgent {
 
 export interface ResolvedSubagents extends ResolvedAgent {
   mode: SubagentMode;
+  /** Missing on historical snapshots and single-preference executor turns. */
+  targets?: SubagentTarget[];
+  targetsSource?: SettingSource;
   maxSubagents: number | null;
   roles: string;
   modeSource: SettingSource;
@@ -128,18 +180,23 @@ export function resolveAgentSettings(board: BoardInput, task: TaskInput | null, 
   };
 }
 
-export function resolveSubagents(board: BoardInput, task: TaskInput | null): ResolvedSubagents {
+export function resolveSubagents(board: BoardInput, task: TaskInput | null, parent: 'task' | 'review' = 'task'): ResolvedSubagents {
   const b = board.agentSettings;
   const t = task?.agentSettings;
-  const max = t?.maxSubagents ?? b?.maxSubagents;
+  const { mode: modeKey, targets: targetsKey, limit: maxKey, roles: rolesKey } = SUBAGENT_KEYS[parent];
+  const max = t?.[maxKey] ?? b?.[maxKey];
+  // An existing card's own single worker preference wins over a new board list.
+  const targets = t?.[targetsKey] ?? (parent === 'task' && hasSingleTarget(t) ? null : b?.[targetsKey]);
+  const single = parent === 'task' && !targets;
   return {
-    ...resolveAgentSettings(board, task, 'subagent'),
-    mode: t?.subagentMode ?? b?.subagentMode ?? 'default',
+    ...resolveAgentSettings(single ? board : { ...board, agentSettings: null }, single ? task : null, 'subagent'),
+    ...(targets && { targets, targetsSource: source(t?.[targetsKey], b?.[targetsKey]) }),
+    mode: t?.[modeKey] ?? b?.[modeKey] ?? 'default',
     maxSubagents: typeof max === 'number' ? max : null,
-    roles: t?.subagentRoles ?? b?.subagentRoles ?? '',
-    modeSource: source(t?.subagentMode, b?.subagentMode),
-    maxSource: source(t?.maxSubagents, b?.maxSubagents),
-    rolesSource: source(t?.subagentRoles, b?.subagentRoles),
+    roles: t?.[rolesKey] ?? b?.[rolesKey] ?? '',
+    modeSource: source(t?.[modeKey], b?.[modeKey]),
+    maxSource: source(t?.[maxKey], b?.[maxKey]),
+    rolesSource: source(t?.[rolesKey], b?.[rolesKey]),
   };
 }
 
@@ -155,6 +212,22 @@ export interface AgentRunSnapshot {
   requested: ResolvedAgent;
   /** Length of the current task brief added to a continuation. Rebuild it after a blocked send. */
   taskBriefLength?: number;
+  strict?: {
+    provider: string;
+    /** Integrity check for crash recovery, never the one-use ACP turn reference itself. */
+    messageDigest?: string;
+    resultDigest?: string;
+    status: 'waiting' | 'running' | 'completed' | 'failed';
+    error?: string;
+    calls: {
+      role: 'executor' | 'worker' | 'reviewer' | 'review-helper';
+      provider: string;
+      model: string;
+      effort?: string;
+      status: 'running' | 'completed' | 'failed' | 'denied';
+      reason?: string;
+    }[];
+  };
   subagents?: ResolvedSubagents;
   /** The prompt requests background work. This does not certify desktop isolation. */
   backgroundMode?: boolean;
@@ -187,7 +260,15 @@ export function affectsThreadSelection(snapshot: AgentRunSnapshot | null | undef
 }
 
 /** A manual selection in T3 survives until the corresponding Orchestra setting changes. */
-export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null, reset: AgentField[] = []): AgentField[] {
+export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null,
+  reset: AgentField[] = [], mode?: SubagentMode): AgentField[] {
+  const strict = isStrictMode(mode);
+  if (strict || isStrictMode(previous?.subagents?.mode)) {
+    // A new subscription inside the same verified ACP transport changes only the local
+    // dispatch plan. Entering or leaving Strict must switch the entire T3 selection.
+    if (strict && previous?.strict && previous.status === 'sent' && !previous.mismatch) return [];
+    return ['provider', 'model', 'effort'];
+  }
   const last = previous?.requested;
   if (!last) return [...new Set([...next.explicit, ...reset])];
   // Older boards only chose a model when creating a thread. Changing their shared defaults
@@ -249,9 +330,91 @@ export function checkAgent(
   return { provider: account.id, model: entry.slug, ...(effort && { effort, effortKey: entry.effort!.id }) };
 }
 
-export function subagentIssue(s: ResolvedSubagents, catalog?: T3ModelCatalogView): string | undefined {
-  if (s.mode === 'off' || s.mode === 'managed') {
-    return 'T3 cannot enforce subagent limits or disable delegation here. Choose an explicit advisory instruction or Default.';
+/** Auto is a routing instruction, never a catalog search or a provider default. */
+export function subagentModels(s: ResolvedSubagents): string[] {
+  if (s.targets) return s.targets.map((t) => t.model).filter((model) => model !== AUTO_MODEL);
+  return s.model ? [s.model] : [];
+}
+
+export function needsSubagentCatalog(s: ResolvedSubagents): boolean {
+  return isStrictMode(s.mode) || s.mode === 'instruction' && !!(s.targets || s.provider || s.model || s.effort);
+}
+
+/** Each MCP session and HTTP request is bounded. A card can have more than six different model IDs. */
+export async function catalogForModels(
+  models: readonly (string | null | undefined)[],
+  read: (batch: string[]) => Promise<T3ModelCatalogView>,
+): Promise<T3ModelCatalogView> {
+  const ids = [...new Set(models.filter((m): m is string => !!m && m !== AUTO_MODEL))];
+  const catalog = await read(ids.splice(0, MAX_MODEL_SEARCHES));
+  let providers = catalog.providers;
+  while (ids.length) {
+    const batch = ids.splice(0, MAX_MODEL_SEARCHES).filter((id) => {
+      const listed = (p: typeof providers[number]) => p.models.some((m) => m.slug === id);
+      return !providers.some(listed) || providers.some((p) => p.omittedModels && !listed(p));
+    });
+    if (!batch.length) continue;
+    const extra = await read(batch);
+    providers = providers.map((p) => {
+      const matches = extra.providers.find((other) => other.id === p.id);
+      if (matches?.status !== 'ready') return { ...p, status: 'unavailable' };
+      const known = new Set(p.models.map((m) => m.slug));
+      const added = matches.models.filter((m) => !known.has(m.slug));
+      return { ...p, models: [...p.models, ...added], omittedModels: Math.max(0, (p.omittedModels ?? 0) - added.length) || undefined };
+    });
   }
-  if (s.mode === 'instruction') return checkAgent(s, catalog, 'instruction').error;
+  return { ...catalog, providers };
+}
+
+function strictSetupIssue(catalog?: T3ModelCatalogView) {
+  if (catalog?.strict?.error) return catalog.strict.error;
+  if (!catalog?.strict?.provider) return 'Connect the local Orchestra ACP provider to use strict mode.';
+  if (!catalog.capabilities?.startSelection) return 'Strict mode requires T3 thread start with an explicit provider and model.';
+}
+
+export function strictParentIssue(parent: ResolvedAgent, catalog?: T3ModelCatalogView) {
+  const setup = strictSetupIssue(catalog);
+  if (setup) return setup;
+  if (!parent.provider || !parent.model) return 'Choose a specific account and model for the main agent in strict mode.';
+  const account = catalog?.strict?.accounts.find((a) => a.provider === parent.provider);
+  if (!account?.models.includes(parent.model)) return 'This account and model are not connected to Orchestra for strict mode.';
+  return checkAgent({ ...parent, legacy: false }, catalog, 'instruction').error;
+}
+
+export function subagentIssue(s: ResolvedSubagents, catalog?: T3ModelCatalogView, parent: 'task' | 'review' = 'task'): string | undefined {
+  if (isStrictMode(s.mode)) {
+    const setup = strictSetupIssue(catalog);
+    if (setup || s.mode === 'off') return setup;
+    if (!s.targets?.length) return 'Add at least one allowed subagent or turn subagents off.';
+  } else if (s.mode !== 'instruction') return;
+  if (!s.targets) {
+    return parent === 'review' ? 'Select a reviewer account.' : checkAgent(s, catalog, 'instruction').error;
+  }
+  const parsed = SubagentTargets.safeParse(s.targets);
+  if (!parsed.success) return parsed.error.issues[0]?.message;
+  if (!catalog) return 'T3 catalog unavailable. Reconnect and refresh, or disable these subagents.';
+  for (const [i, target] of s.targets.entries()) {
+    const name = `${parent === 'review' ? 'Reviewer' : 'Worker'} ${i + 1}`;
+    const account = catalog.providers.find((p) => p.id === target.provider);
+    if (s.mode === 'managed') {
+      const bound = catalog.strict?.accounts.find((a) => a.provider === target.provider);
+      if (!bound?.models.length || (target.model === AUTO_MODEL
+        ? !account?.models.some((m) => !m.hidden && !m.unavailable && bound.models.includes(m.slug))
+        : !bound.models.includes(target.model))) {
+        return `${name} · This account and model are not connected for strict mode.`;
+      }
+      if (target.variant) return `${name} · Strict mode does not support provider variants.`;
+    }
+    if (target.model === AUTO_MODEL) {
+      if (account?.status !== 'ready' || !account.models.some((m) => !m.hidden && !m.unavailable)) {
+        return `${name} · No available models on ${target.provider}. Reconnect or select another account.`;
+      }
+    } else {
+      const issue = checkAgent({ ...s, ...target, effort: target.effort ?? null, legacy: false }, catalog, 'instruction').error;
+      if (issue) return `${name} · ${issue}`;
+      if (target.variant && !account?.models.find((m) => m.slug === target.model)?.variants?.includes(target.variant)) {
+        return `${name} · Variant “${target.variant}” is unavailable on ${target.provider} / ${target.model}.`;
+      }
+    }
+  }
 }

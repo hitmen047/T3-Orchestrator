@@ -18,6 +18,7 @@ import { isNotFound, prStateOf, prUrlOf, T3CliError, type ThreadDetail, type Thr
 import { errorMessage, newId, nowIso } from '../util.ts';
 import { autoApprove } from './actions.ts';
 import { firstTurnId, needsTurnIdentity, recordAgentRun, reviewedExecutor } from './agentRuns.ts';
+import { strictResultIssue } from '../strict/controller.ts';
 import { backgroundLabel } from './background.ts';
 import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
@@ -310,7 +311,7 @@ export class Reconciler {
       ctx.db.update(runs).set({ status: runStatus }).where(eq(runs.id, run.id)).run();
     }
 
-    if (started && group === 'active' && thread.activeRunId &&
+    if (started && group === 'active' && thread.activeRunId && !run.agentRun?.strict &&
         run.instructionUpdates?.at(-1)?.state === 'pending') {
       // A background wake or a late steer can advance the T3 turn. Verify continuity
       // through the transcript before addressing that new turn.
@@ -365,13 +366,13 @@ export class Reconciler {
     const collected = await this.collectTexts(run, thread);
     if (!collected) return;
     const { texts, cut, interleaved, lastUpdateId } = collected;
-    const problem = interleaved
-      ? 'Could not isolate the result of this turn from other T3 activity. Inspect the thread before continuing.' : undefined;
+    const problem = strictResultIssue(this.ctx, run, thread, texts) ?? (interleaved
+      ? 'Could not isolate the result of this turn from other T3 activity. Inspect the thread before continuing.' : undefined);
     if (problem) recordAgentRun(this.ctx, run, { interleaved: true, reason: problem });
     log.info({ runId: run.id, kind: run.kind, status: thread.status, messages: texts.length }, 'run finished');
     if (run.threadRole === 'plan') return run.kind === 'spec' ? this.finalizeSpec(run, thread, bad, texts) : this.finalizePlan(run, thread, bad, texts);
-    const ack = lastUpdateId ? acknowledgedUpdate(texts) : undefined;
-    const applied = ack === lastUpdateId ? ack : undefined;
+    const ack = (lastUpdateId || run.agentRun?.strict) ? acknowledgedUpdate(texts) : undefined;
+    const applied = (run.agentRun?.strict || ack === lastUpdateId) ? ack : undefined;
     // Older runs can have no settings snapshot to record an interleaving on.
     const issue = problem ?? (run.agentRun?.mismatch || run.agentRun?.interleaved
       ? run.agentRun.reason ?? 'Check the agent and turn in T3 before continuing.' : undefined);
@@ -996,7 +997,7 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
   let userTurns = 0;
   let lastUpdateId: string | undefined;
   const steers = new Map(run.instructionUpdates?.filter((u) =>
-    u.target === run.threadRole && u.state !== 'pending').map((u) => [steerMessage(u), u.id]));
+    !run.agentRun?.strict && u.target === run.threadRole && u.state !== 'pending').map((u) => [steerMessage(u), u.id]));
   for (let i = Math.max(0, first); i < messages.length; i++) {
     const m = messages[i]!;
     if (guarded && m.role === 'user') {

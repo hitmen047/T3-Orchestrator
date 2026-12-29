@@ -20,6 +20,7 @@ import {
   type BackgroundTask,
   type SendResult,
   type StartThreadOptions,
+  type StrictProfiles,
   type T3Client,
   type T3Health,
   type T3Project,
@@ -362,6 +363,14 @@ export class CliT3Client implements T3Client {
     return value;
   }
 
+  /** Match the ACP command and subscription to the instance, even when labels are identical. */
+  async strictProfiles(): Promise<StrictProfiles> {
+    return this.withSession(['orchestration:read'], async (origin, token) => {
+      const raw = await getServerConfig({ origin, token });
+      return normalizeStrictProfiles(raw);
+    });
+  }
+
   /** From T3's shell snapshot over `/ws` (the CLI has no project list), cached for a few seconds. */
   async listProjects(): Promise<T3Project[]> {
     return normalizeProjects(await this.shellSnapshot(PROJECTS_TTL_MS));
@@ -413,6 +422,46 @@ export class CliT3Client implements T3Client {
       }
     }
   }
+}
+
+export function normalizeStrictProfiles(raw: unknown): StrictProfiles {
+  const result: StrictProfiles = { accounts: [], adapters: [] };
+  const obj = (v: unknown) => v && typeof v === 'object' ? v as Record<string, unknown> : {};
+  const root = obj(raw);
+  const instances = obj(obj(root.settings).providerInstances);
+  const catalog = normalizeModelCatalog(raw);
+  for (const value of Array.isArray(root.providers) ? root.providers : []) {
+    const p = obj(value);
+    const { driver, instanceId: provider } = p;
+    if (p.enabled === false || p.status !== 'ready' || typeof provider !== 'string') continue;
+    if (driver === 'acpRegistry') {
+      const instance = obj(instances[provider]);
+      const { source, commandPath, commandArgs } = obj(instance.config);
+      if (instance.driver === driver && source === 'local' && typeof commandPath === 'string' &&
+          Array.isArray(commandArgs) && commandArgs.length === 1 && typeof commandArgs[0] === 'string') {
+        result.adapters.push({ provider, binary: commandPath, entry: commandArgs[0] });
+      }
+    } else if (driver === 'codex' || driver === 'claudeAgent') {
+      const { email, workspaceId, type } = obj(p.auth);
+      if (typeof email !== 'string' || !email || (driver === 'codex' &&
+        (type !== 'chatgpt' || typeof workspaceId !== 'string' || !workspaceId))) continue;
+      const instance = obj(instances[provider]);
+      if (instance.driver && instance.driver !== driver) continue;
+      const config = obj(instance.config);
+      const runtime = obj(p.runtimePaths);
+      // T3 can share a Codex config folder across subscriptions. Its account folder holds
+      // the separate login. Never pick up a binary, environment or arguments from this data.
+      const profilePath = [
+        ...(driver === 'codex' ? [runtime.shadowHomePath, config.shadowHomePath] : []),
+        runtime.homePath, config.homePath,
+      ].find((v): v is string => typeof v === 'string' && !!v.trim());
+      const models = catalog.providers.find((a) => a.id === provider)?.models.filter((m) => !m.hidden).map((m) => m.slug) ?? [];
+      result.accounts.push({ provider, driver, email, models,
+        ...(profilePath && { profilePath: profilePath.trim() }),
+        ...(typeof workspaceId === 'string' && workspaceId && { workspaceId }) });
+    }
+  }
+  return result;
 }
 
 function pickRunId(json: Record<string, unknown> | undefined | null): string | undefined {

@@ -27,6 +27,7 @@ import {
   type TaskRow,
 } from '../db/schema.ts';
 import { latestSpecRound, specRoundRows, specText } from '../db/views.ts';
+import { failedStrictAudit, matchesRunMessage } from '../strict/controller.ts';
 import { childLog } from '../log.ts';
 import { isNotFound, T3CliError, type StartThreadOptions, type ThreadDetail } from '../t3/T3Client.ts';
 import { errorMessage, newId, nowIso, reviewMarker, taskBranchName, taskMarker } from '../util.ts';
@@ -130,7 +131,7 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
     if (run.launch && !run.threadId) {
       let res;
       try {
-        res = await ctx.t3.startThread({ ...run.launch, ...options, message: run.promptText });
+        res = await ctx.t3.startThread({ ...run.launch, ...options, message: ctx.strict.message(run) });
       } catch (err) {
         log.warn({ runId, err: errorMessage(err) }, 'thread start failed; looking for the marker');
         if (err instanceof T3CliError && err.unavailable) void ctx.health.check();
@@ -139,7 +140,7 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
       await linkThread(ctx, run, res.threadId, res.runId ?? null, res.link ?? null);
     } else if (run.threadId) {
       try {
-        const res = await ctx.t3.send(run.threadId, run.promptText);
+        const res = await ctx.t3.send(run.threadId, ctx.strict.message(run));
         if (guardedSend(run) && (res.delivery === 'answered' || res.delivery === 'queued' ||
           !res.runId || res.runId === run.baselineRunId || (res.delivery && res.delivery !== 'started'))) {
           const delivery = res.delivery === 'answered' || res.delivery === 'queued' ? res.delivery : 'unconfirmed';
@@ -250,7 +251,7 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
       }
       if (thread.status === 'queued' || (thread.activeRunId && thread.activeRunId !== run.t3RunId && !isRunStarted(run, thread.activeRunId))) return;
       await confirmDelayedSend(ctx, run, thread);
-      if (accepted && accepted.text.trim() !== run.promptText.trim()) {
+      if (accepted && !matchesRunMessage(run, accepted.text)) {
         recordAgentRun(ctx, run, { interleaved: true, reason: 'The queued message was edited in T3. Inspect the result before continuing.' });
       }
       markActive(ctx, run, run.t3RunId);
@@ -484,6 +485,10 @@ export function failKnowledgeRun(ctx: EngineContext, run: RunRow, finish: (tx: D
 }
 
 function failRunStart(ctx: EngineContext, run: RunRow, message: string) {
+  ctx.strict.cancel(run.id);
+  if (run.agentRun?.strict) {
+    run.agentRun.strict = failedStrictAudit(run.agentRun.strict, message);
+  }
   if (run.agentRun && run.agentRun.status !== 'blocked') {
     recordAgentRun(ctx, run, { status: 'uncertain', reason: `${message} Check T3 before retrying.` });
   }
@@ -529,8 +534,13 @@ export function notifyFailed(ctx: EngineContext, task: TaskRow, runId: string, w
 
 /** The run's thread is gone (spec §15.2). */
 export function threadMissing(ctx: EngineContext, run: RunRow) {
-  if (run.agentRun?.status === 'sending') {
-    recordAgentRun(ctx, run, { status: 'uncertain', reason: 'T3 could not find the thread. Check delivery before retrying.' });
+  ctx.strict.cancel(run.id);
+  if (run.agentRun?.status === 'sending' || run.agentRun?.strict) {
+    const reason = 'T3 could not find the thread. Check delivery before retrying.';
+    recordAgentRun(ctx, run, {
+      reason, ...(run.agentRun.status === 'sending' && { status: 'uncertain' }),
+      ...(run.agentRun.strict && { strict: failedStrictAudit(run.agentRun.strict, reason) }),
+    });
   }
   log.warn({ runId: run.id, threadId: run.threadId }, 'thread missing');
   const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'lost', error: 'thread no longer exists in T3' });

@@ -29,6 +29,7 @@ import { useSettings } from '@/api/settings';
 import type { ProjectValidation } from '@/api/types';
 import { BoardSettingsFields, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
+import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -621,7 +622,7 @@ function NewBoardForm({ onDone }: { onDone: () => void }) {
   const branchOk = !needsInit || branchNameOk(initBranch.trim());
   const folderOk = isNew || !v || (!v.setupBlocked && (!v.folderFiles?.more || confirmMany));
   const githubOk = !wantsGithub || (account.data?.ok === true && Boolean(owner) && GITHUB_REPO_NAME_RE.test(repoName));
-  const canCreate = Boolean(name.trim()) && sourceReady && folderOk && branchOk && githubOk && !busy;
+  const canCreate = Boolean(name.trim()) && sourceReady && folderOk && branchOk && githubOk && !busy && !incompleteSubagents(settings.agentSettings);
 
   return (
     <form onSubmit={submit} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PROVIDER_DEFAULT, type AgentSettings } from '@t3-orchestra/shared';
+import { AUTO_MODEL, PROVIDER_DEFAULT, type AgentSettings } from '@t3-orchestra/shared';
 import { runs, tasks } from '../src/db/schema.ts';
 import { taskDetailView } from '../src/db/views.ts';
 import { runAction } from '../src/engine/actions.ts';
@@ -223,6 +223,112 @@ describe('agent run snapshots', () => {
     await runAction(h.ctx, t.id, 'rerun-review', {});
     expect(calls('start')[3]).toMatchObject({ ...review, effort: { id: 'effort', value: 'high' } });
     expect(h.task(t.id).threadId).toBe(taskThread);
+  });
+
+  it('routes workers only to execution and fixes, and read-only subagents only to AI review', async () => {
+    const workers = [
+      { provider: 'codex', model: 'gpt-5.5-mini', effort: 'low' },
+      { provider: 'codex', model: 'gpt-5.5', effort: 'high' },
+      { provider: 'codex-work', model: AUTO_MODEL },
+    ];
+    const reviewers = [{ provider: 'claudeAgent', model: 'claude-opus-5-5', effort: 'medium' }];
+    h = await setup({ board: { autoRun: true, agentSettings: {
+      subagentMode: 'instruction', subagentTargets: workers, maxSubagents: 2, subagentRoles: 'Build tests',
+      reviewerSubagentMode: 'instruction', reviewerSubagentTargets: reviewers, maxReviewerSubagents: 1, reviewerSubagentRoles: 'Read diffs',
+    } } });
+    const read = vi.spyOn(h.fake, 'agentCatalog');
+    const t = h.newTask({ title, agentSettings: { backgroundMode: true } });
+    await runAction(h.ctx, t.id, 'move-to-ready', {});
+    await h.engine.scheduler.run();
+    const first = calls('start')[0]!;
+    expect(first.message).toContain('only worker subtasks');
+    expect(first.message).toContain('at most 2');
+    expect(first.message).toContain('Build tests');
+    expect(first.message).toContain('providerInstanceId "codex", model "gpt-5.5-mini", reasoning effort "low"');
+    expect(first.message).toContain('providerInstanceId "codex", model "gpt-5.5", reasoning effort "high"');
+    expect(first.message).toContain('providerInstanceId "codex-work", Auto');
+    expect(first.message).not.toContain('claudeAgent');
+    expect(first.message).not.toContain('Read diffs');
+    expect(first.message).not.toContain(AUTO_MODEL);
+    expect(read).toHaveBeenCalledWith(true, ['gpt-5.5-mini', 'gpt-5.5']);
+    expect(first.provider).toBeNull();
+    expect(first.model).toBeNull();
+    await h.finish(t.id, implDone());
+    const review = calls('start')[1]!.message;
+    expect(review).toContain('read-only review checks');
+    expect(review).toContain('Never ask them to edit files');
+    expect(review).toContain('at most 1');
+    expect(review).toContain('Read diffs');
+    expect(review).toContain('providerInstanceId "claudeAgent", model "claude-opus-5-5", reasoning effort "medium"');
+    expect(review).not.toContain('codex');
+    expect(review).not.toContain('Build tests');
+    expect(h.openRun(t.id)?.agentRun?.reviewTarget?.threadId).toBe(h.task(t.id).threadId);
+    patchTask(h.ctx, t.id, { agentSettings: { reviewerSubagentMode: 'ask-off' } });
+    await h.finish(t.id, reviewChanges());
+    const fix = calls('send')[0]!.message;
+    expect(fix).toContain('only worker subtasks');
+    expect(fix).not.toContain('claudeAgent');
+    await h.finish(t.id, implDone());
+    const rereview = calls('start')[2]!.message;
+    expect(rereview).toContain('work alone');
+    expect(rereview).not.toContain('providerInstanceId');
+    await h.finish(t.id, reviewPass());
+    const history = taskDetailView(h.db, t.id, { staleAfterMinutes: 15 })!.runs;
+    expect(history.map((r) => r.agentRun?.subagents?.targets)).toEqual([workers, reviewers, workers, reviewers]);
+    expect(history.map((r) => r.agentRun?.subagents?.mode)).toEqual(['instruction', 'instruction', 'instruction', 'ask-off']);
+    for (const prompt of [first.message, review, fix, rereview]) {
+      expect(prompt.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+      expect(prompt.match(/Background mode \(this turn only\)/g)).toHaveLength(1);
+    }
+    expect(calls('configure')).toHaveLength(0);
+  });
+
+  it('uses exact variant instructions only for the chosen model and stops if they disappear before a follow-up', async () => {
+    h = await setup({ board: { aiReview: false } });
+    const catalog = await h.fake.agentCatalog();
+    const entry = { slug: 'vendor/test', name: 'Test', isDefault: false, hidden: false, variants: ['high', 'fast'] };
+    catalog.providers.push({ id: 'oc', name: 'OpenCode', status: 'ready', models: [entry] });
+    vi.spyOn(h.fake, 'agentCatalog').mockResolvedValue(catalog);
+    const t = h.newTask({ title, agentSettings: {
+      subagentMode: 'instruction', subagentTargets: [{ provider: 'oc', model: 'vendor/test', variant: 'high' }],
+    } });
+    await runAction(h.ctx, t.id, 'start', {});
+    expect(calls('start')[0]!.message).toContain('model "vendor/test", target.options.variant = "high"');
+    expect(calls('start')[0]!.effort).toBeUndefined();
+    await h.finish(t.id, implDone());
+    entry.variants = ['fast'];
+    await runAction(h.ctx, t.id, 'request-changes', { text: 'fix problem' });
+    expect(calls('send')).toHaveLength(0);
+    expect(h.task(t.id).lastMessage).toContain('Variant “high” is unavailable');
+    patchTask(h.ctx, t.id, { agentSettings: { subagentTargets: [{ provider: 'oc', model: AUTO_MODEL }] } });
+    await runAction(h.ctx, t.id, 'resume', {});
+    const message = calls('send')[0]!.message;
+    expect(message).toContain('fix problem');
+    expect(message).toContain('providerInstanceId "oc", Auto');
+    expect(message).not.toContain('target.options.variant');
+    expect(message.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+  });
+
+  it('does not check reviewer choices on a worker turn, and blocks a stale Auto account before review', async () => {
+    h = await setup({ board: { agentSettings: {
+      reviewerSubagentMode: 'instruction', reviewerSubagentTargets: [{ provider: 'codex-work', model: AUTO_MODEL }],
+    } } });
+    const catalog = await h.fake.agentCatalog();
+    catalog.providers = catalog.providers.filter((p) => p.id !== 'codex-work');
+    const read = vi.spyOn(h.fake, 'agentCatalog').mockResolvedValue(catalog);
+    const t = h.newTask({ title });
+    await runAction(h.ctx, t.id, 'start', {});
+    expect(read).not.toHaveBeenCalled();
+    expect(calls('start')[0]!.message).not.toContain('Subagents');
+    await h.finish(t.id, implDone());
+    expect(read).toHaveBeenCalledWith(true, []);
+    expect(calls('start')).toHaveLength(1);
+    expect(h.task(t.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed' });
+    expect(h.runsOf(t.id).at(-1)?.agentRun).toMatchObject({ status: 'blocked', reason: expect.stringContaining('codex-work') });
+    patchTask(h.ctx, t.id, { agentSettings: { reviewerSubagentMode: 'ask-off' } });
+    await runAction(h.ctx, t.id, 'rerun-review', {});
+    expect(calls('start')[1]!.message).toContain('work alone');
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('resumes an unsent fix with the saved findings, one fresh instruction and the original round', async () => {

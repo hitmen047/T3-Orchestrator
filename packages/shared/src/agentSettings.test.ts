@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AgentSettings, checkAgent, continuationChanges, continuationIssue, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings,
-  resolveSubagents, subagentIssue, type AgentRunSnapshot, type T3ModelCatalogView,
+  AUTO_MODEL, AgentSettings, catalogForModels, checkAgent, continuationChanges, continuationIssue, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings,
+  resolveSubagents, subagentIssue, subagentModels, type AgentRunSnapshot, type T3ModelCatalogView,
 } from './index.ts';
 
 const board = { defaultProvider: 'shared', defaultModel: 'base', reviewerModel: 'critic' };
@@ -103,7 +103,7 @@ describe('agent settings', () => {
     expect(continuationChanges(resolveAgentSettings(board, { agentSettings: { executorEffort: 'high', reviewerModel: 'full' } }, 'task'), prev)).toEqual([]);
   });
 
-  it('keeps advisory requests separate from unsupported strict choices', () => {
+  it('requires the local ACP connection only for strict choices', () => {
     for (const subagentMode of ['off', 'managed', 'ask-off', 'instruction', 'default'] as const) {
       const s = resolveSubagents(board, { agentSettings: { subagentMode } });
       expect(Boolean(subagentIssue(s, catalog))).toBe(subagentMode === 'off' || subagentMode === 'managed');
@@ -112,6 +112,71 @@ describe('agent settings', () => {
       { executorProvider: '--help' }, { reviewerModel: 'a & b' }, { executorEffort: 'high --wait' }, { options: ['--wait'] }]) {
       expect(AgentSettings.safeParse(input).success).toBe(false);
     }
+  });
+
+  it('inherits worker and review lists independently and resets each override as a whole', () => {
+    const workers = [{ provider: 'a', model: 'full', effort: 'high' }, { provider: 'a', model: 'mini' }];
+    const reviewers = [{ provider: 'b', model: AUTO_MODEL }];
+    const agentSettings: AgentSettings = {
+      subagentMode: 'instruction', subagentTargets: workers, maxSubagents: 2, subagentRoles: 'Tests',
+      reviewerSubagentMode: 'instruction', reviewerSubagentTargets: reviewers, maxReviewerSubagents: 1, reviewerSubagentRoles: 'QA',
+    };
+    const b = { ...board, agentSettings };
+    const patch: AgentSettings = { subagentMode: 'ask-off', reviewerSubagentTargets: [workers[0]!] };
+    const t = { agentSettings: patch };
+    expect(resolveSubagents(b, t)).toMatchObject({
+      mode: 'ask-off', targets: workers, targetsSource: 'board', roles: 'Tests', maxSubagents: 2,
+    });
+    expect(resolveSubagents(b, t, 'review')).toMatchObject({
+      mode: 'instruction', targets: [workers[0]], targetsSource: 'task', roles: 'QA', maxSubagents: 1,
+    });
+    const reset = mergeAgentSettings(patch, { reviewerSubagentTargets: null });
+    expect(resolveSubagents(b, { agentSettings: reset }, 'review').targets).toEqual(reviewers);
+    expect(resolveSubagents(b, { agentSettings: { subagentProvider: 'b', subagentModel: 'full' } }).targets).toBeUndefined();
+    const old = mergeAgentSettings(agentSettings, { subagentProvider: 'b', subagentModel: 'full' });
+    expect(old).not.toHaveProperty('subagentTargets');
+    expect(mergeAgentSettings(old, { subagentTargets: workers })).toEqual(agentSettings);
+  });
+
+  it('validates every entry on its own account and permits Auto without a default model', () => {
+    const targets = [{ provider: 'a', model: 'full', effort: 'high' }, { provider: 'b', model: AUTO_MODEL }];
+    const s = resolveSubagents(board, { agentSettings: { subagentMode: 'instruction', subagentTargets: targets } });
+    const short = { ...catalog, defaultProvider: null, providers: catalog.providers.map((p) => ({
+      ...p, models: p.models.map((m) => ({ ...m, isDefault: false })),
+    })) };
+    expect(subagentIssue(s, short)).toBeUndefined();
+    expect(subagentModels(s)).toEqual(['full']);
+    expect(subagentIssue({ ...s, targets: [...targets, { provider: 'b', model: 'full', effort: 'high' }] }, catalog)).toMatch(/Worker 3.*Reasoning/);
+    expect(subagentIssue({ ...s, targets: [{ provider: 'b', model: 'mini' }] }, catalog, 'review')).toMatch(/Reviewer 1.*unavailable/);
+    expect(subagentIssue(s, { ...short, providers: short.providers.slice(0, 1) })).toMatch(/Worker 2.*on b/);
+    expect(subagentIssue({ ...s, mode: 'ask-off' }, undefined)).toBeUndefined();
+    expect(subagentIssue({ ...s, targets: undefined }, catalog, 'review')).toMatch(/reviewer account/);
+    for (const invalid of [[], [{ model: AUTO_MODEL }], [{ provider: 'a', model: AUTO_MODEL, effort: 'high' }],
+      [{ provider: 'a', model: AUTO_MODEL, variant: 'high' }], [{ provider: 'a', model: 'full', effort: 'high', variant: 'high' }],
+      [{ provider: '--flag', model: 'mini' }], [{ provider: 'a', model: 'full', options: {} }], [...targets, targets[0]],
+      Array.from({ length: 21 }, (_, i) => ({ provider: 'a', model: 'test-' + i }))]) {
+      expect(AgentSettings.safeParse({ subagentTargets: invalid }).success).toBe(false);
+      expect(AgentSettings.safeParse({ reviewerSubagentTargets: invalid }).success).toBe(false);
+    }
+  });
+
+  it('collects more than six shortlisted models in bounded searches without mixing accounts or mutating the cache', async () => {
+    const ids = Array.from({ length: 14 }, (_, i) => 'model-' + i);
+    const batches: string[][] = [];
+    const result = await catalogForModels([null, AUTO_MODEL, ...ids, ids[1]], async (batch) => {
+      batches.push(batch);
+      return { ...catalog, providers: catalog.providers.map((p) => ({
+        ...p, omittedModels: ids.length - batch.length,
+        models: [...p.models, ...batch.map((slug) => ({ slug, name: p.id, isDefault: false, hidden: false }))],
+      })) };
+    });
+    expect(batches.map((b) => b.length)).toEqual([6, 6, 2]);
+    expect(batches.flat()).toEqual(ids);
+    for (const p of result.providers) {
+      expect(p.models.filter((m) => m.name === p.id).map((m) => m.slug)).toEqual(ids);
+      expect(p.omittedModels).toBeUndefined();
+    }
+    expect(catalog.providers[0]?.models).toHaveLength(2);
   });
 
   it('leaves legacy threads alone and flags an unresolved project reset before sending', () => {

@@ -22,6 +22,7 @@ import {
   MarkFindingFixedBody,
   MAX_KNOWLEDGE_FILE_BYTES,
   MAX_KNOWLEDGE_FILE_MB,
+  MAX_MODEL_SEARCHES,
   MetricValueBody,
   PatchBoardBody,
   PatchInsightChatBody,
@@ -96,6 +97,7 @@ import {
   retryPlan,
 } from '../engine/plans.ts';
 import { TEMPLATE_NAMES } from '../engine/prompts.ts';
+import { adapterCommand, catalogWithBindings } from '../strict/accounts.ts';
 import { handleMcp } from '../mcp/server.ts';
 import { addSource, boardMarketing, logValue, refreshBoardSources, refreshSource, removeSource, sourceView, updateSource } from '../marketing/service.ts';
 import { auditViewById, startAudit } from '../engine/security.ts';
@@ -234,9 +236,18 @@ export function createApp(o: AppOptions): Hono {
     }
   });
   app.get('/api/t3/agent-models', async (c) => {
-    const searches = CatalogId.array().max(6).parse(c.req.queries('model') ?? []);
+    const searches = CatalogId.array().max(MAX_MODEL_SEARCHES).parse(c.req.queries('model') ?? []);
     try {
-      return c.json(await ctx.t3.agentCatalog(c.req.query('refresh') === '1', searches));
+      const catalog = await catalogWithBindings(ctx, c.req.query('refresh') === '1', searches);
+      if (ctx.config.fakeT3) {
+        return c.json({ ...catalog, strict: { provider: null, accounts: [], error: 'Strict mode needs a real T3 connection. Fake T3 never runs subscription CLIs.' } });
+      }
+      if (catalog.strict?.accounts.length) return c.json(catalog);
+      const command = adapterCommand();
+      return c.json({ ...catalog, strict: {
+        ...catalog.strict ?? { provider: null, accounts: [] },
+        setup: { ...command, built: fs.existsSync(command.entry) },
+      } });
     } catch {
       throw new AppError('T3_UNAVAILABLE', 'Could not read the local T3 MCP catalog. Check T3 Code and refresh.', 503);
     }

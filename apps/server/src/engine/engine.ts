@@ -12,6 +12,7 @@ import { MarketingRefresher } from '../marketing/service.ts';
 import { ProjectRunManager } from '../project-run/manager.ts';
 import { recoverScans, SecurityRefresher } from '../security/service.ts';
 import { SettingsStore } from '../settings.ts';
+import { StrictDispatcher } from '../strict/controller.ts';
 import { HealthMonitor } from '../t3/health.ts';
 import type { T3Client } from '../t3/T3Client.ts';
 import { BackgroundWatch } from './background.ts';
@@ -57,6 +58,7 @@ export class Engine {
     this.ctx = {
       db: o.db,
       t3: o.t3,
+      strict: new StrictDispatcher(),
       merging: new Set(),
       bus,
       settings,
@@ -92,6 +94,7 @@ export class Engine {
   }
 
   stop(): void {
+    this.ctx.strict.stop();
     this.projectRuns.stopAll();
     this.reconciler.stop();
     this.marketing.stop();

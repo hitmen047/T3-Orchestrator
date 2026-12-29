@@ -9,8 +9,11 @@ verification scope](agent-settings.md#t3-capabilities-and-boundaries) and
 [read-only update checks](agent-settings-windows.md#update-t3-code-independently).
 Advanced selections use the public `orchestrator_capabilities` MCP tool on the local
 T3 server with a short-lived read-only session. The original provider picker, project
-list and settle path keep their existing adapters. The new catalog does not use those
-WebSocket calls. The CLI and MCP write boundaries were tested with disposable fixtures.
+list and settle path keep their existing adapters. When a local Orchestra ACP provider
+or an explicit binding file is present, [Strict mode](strict-mode.md) additionally
+checks the registered command and login metadata using read-only `server.getConfig`.
+Only the public options and eligible instance/model IDs go to the picker. The optional
+`pnpm test:strict:t3` runs stock T3 with a temporary profile and scripted model replies.
 The older spike below can start real turns. It is unnecessary for routine capability checks.
 
 ## Original spike
@@ -87,7 +90,7 @@ Error shapes (exit code 1, message on stderr):
 
 An ordinary `thread send` can queue another turn or answer a pending request. For an active turn Orchestra uses the local session and WebSocket RPC described below. It dispatches `message.dispatch` with `dispatchMode: { type: "steer_active", targetRunId }`, a fresh UUID for both `commandId` and `messageId`, `createdBy: "user"`, `creationSource: "web"`, text and an empty attachments array. The target must be running with no pending request.
 
-The RPC response confirms a sequence number. A turn can finish during dispatch, in which case T3 may start or queue a later turn. Orchestra matches the exact submitted text in the transcript and requires the latest UUID in `appliedUpdate` inside the final result block. An unrelated user turn invalidates the result. An ambiguous dispatch is never replayed as a second steer. Without confirmation, a completed turn is followed by a corrected request.
+The RPC response confirms a sequence number. A turn can finish during dispatch, in which case T3 may start or queue a later turn. Orchestra matches the exact submitted text in the transcript and requires the latest UUID in `appliedUpdate` inside the final result block. An unrelated user turn invalidates the result. An ambiguous dispatch is never replayed as a second steer. Without confirmation, a completed turn is followed by a corrected request. Strict mode reads corrections directly in the dispatcher.
 
 ## Settling threads (verified 2026-11-05, same T3 version)
 

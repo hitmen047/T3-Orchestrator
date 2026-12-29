@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { usePatchTask } from '@/api/tasks';
 import { AgentSettingsFields, agentPatch, taskAgentChoices } from '@/components/AgentSettingsFields';
 import { taskAgentPatch } from '@/components/ClassicExecutorPicker';
+import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
 import { LastAgentRuns } from './AgentRunDetails';
@@ -18,12 +19,13 @@ export function useAgentOverrides(task?: TaskView) {
   const changes = agentPatch(base, draft);
   const dirty = Object.keys(changes).length > 0;
   const pending = mutation.isPending;
+  const canSave = dirty && !pending && !incompleteSubagents(changes);
   const discard = () => {
     setClassic(false);
     setDraft({});
   };
   const save = () => {
-    if (!task || pending || !dirty) return;
+    if (!task || !canSave) return;
     mutation.mutate({ task, patch: taskAgentPatch(changes, classic) }, {
       onSuccess: () => {
         discard();
@@ -46,6 +48,7 @@ export function useAgentOverrides(task?: TaskView) {
     classic,
     setClassic,
     locked: dirty || pending,
+    canSave,
     pending,
     edit: (patch: AgentSettings) => setDraft((prev) => agentPatch(base, { ...prev, ...patch })),
     save,
@@ -59,7 +62,7 @@ export type AgentEdits = ReturnType<typeof useAgentOverrides>;
 export function AgentSaveActions({ edits }: { edits: AgentEdits }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <Button size="sm" disabled={edits.pending} onClick={edits.save}>
+      <Button size="sm" disabled={!edits.canSave} onClick={edits.save}>
         {edits.pending ? 'Saving…' : 'Save overrides'}
       </Button>
       <Button size="sm" disabled={edits.pending} variant="ghost" onClick={edits.discard}>Cancel</Button>
