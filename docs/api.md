@@ -87,6 +87,9 @@ observed values, and any mismatch or failure reason. `configureTarget` records a
 An explicit null effort means the selection has no reasoning option. A configuration can
 succeed before the message is blocked. A queued message waits for its allocated turn ID.
 An unconfirmed or interleaved turn cannot authorize automatic approval.
+When either the executor turn or its reviewer uses advanced controls, the reviewer can
+also carry a `reviewTarget` with the executor thread and run IDs. A changed or unverifiable
+target returns the card to Human Review without an automatic fix or approval.
 
 Inspect the returned task and run status after an action. An accepted action may still result
 in Failed or Human Review. After a preflight block, an explicit Resume can reuse the definitely
