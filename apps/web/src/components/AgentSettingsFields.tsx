@@ -1,6 +1,5 @@
 import {
   MAX_SUBAGENT_ROLES,
-  CatalogId,
   MAX_SUBAGENTS,
   PROVIDER_DEFAULT,
   affectsThreadSelection,
@@ -21,8 +20,9 @@ import {
   type TaskView,
 } from '@t3-orchestra/shared';
 import { ChevronDown, RefreshCw } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { useAgentModels } from '@/api/settings';
+import { MoreModels, useAccountModels } from '@/components/AccountModels';
 import { ClassicExecutorPicker } from '@/components/ClassicExecutorPicker';
 import { Field } from '@/components/fields';
 import { providerLabel } from '@/components/ModelSelect';
@@ -51,10 +51,11 @@ function hint(source: SettingSource, effective: string) {
 }
 
 /** Keep removed accounts and unsupported levels visible until the user replaces or resets them. */
-function Choice({ label, value, onChange, options, inherited, effective, source, disabled, unknownLabel = 'unavailable' }: {
+function Choice({ label, value, onChange, onOpenChange, options, inherited, effective, source, disabled, unknownLabel = 'unavailable' }: {
   label: string;
   value: string | null | undefined;
   onChange: (value: string | null) => void;
+  onOpenChange?: (open: boolean) => void;
   options: SelectOption<string>[];
   inherited: string;
   effective: string;
@@ -74,6 +75,7 @@ function Choice({ label, value, onChange, options, inherited, effective, source,
         size="sm"
         value={value ?? INHERIT}
         disabled={disabled}
+        onOpenChange={onOpenChange}
         onValueChange={(v) => onChange(v === INHERIT ? null : v)}
         options={all}
       />
@@ -100,7 +102,8 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   // Even when effort is stale the user needs the current account/model to repair it.
   const pair = checkAgent({ ...agent, legacy: false, effort: null }, catalog, 'instruction');
   const account = catalog?.providers.find((p) => p.id === (pair.provider ?? catalog.defaultProvider));
-  const entry = account?.models.find((m) => m.slug === pair.model);
+  const list = useAccountModels(account);
+  const entry = list.models.find((m) => m.slug === pair.model);
   const providerDefault = { value: PROVIDER_DEFAULT, label: 'Provider default' };
   const available = advisory || (configure !== false && catalog?.capabilities?.configureOptions) ||
     (configure !== true && catalog?.capabilities?.startOptions);
@@ -110,6 +113,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   const options = (option: SelectOption<string>) => task || shared ? [option] : [];
   const title = agent.role === 'task' ? 'Executor' : agent.role === 'review' ? 'Reviewer' : 'Subagent';
   const unknownLabel = agent.legacy ? 'saved' : !catalog ? 'unverified' : 'unavailable';
+  const selectModel = (v: string | null) => onChange({ [model]: v });
   return (
     <div role="group" aria-label={title} className="grid min-w-0 gap-2 @min-[28rem]:grid-cols-3">
       <Choice
@@ -134,12 +138,13 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
         label="Model"
         value={raw[model]}
         unknownLabel={unknownLabel}
-        onChange={(v) => onChange({ [model]: v })}
-        disabled={disabled}
+        onChange={selectModel}
+        onOpenChange={(open) => { if (open) list.expand(); }}
+        disabled={disabled || (!account && !raw[model] && !agent.model)}
         inherited={task || shared ? inherited : providerDefault.label}
         options={[
           ...options(providerDefault),
-          ...(account?.models ?? []).filter((m) => !m.hidden || m.slug === pair.model).map((m) => ({
+          ...list.models.filter((m) => !m.hidden || m.slug === pair.model).map((m) => ({
             value: m.slug,
             label: m.unavailable ? `${m.name} · unavailable` : m.name,
             disabled: m.unavailable || account?.status !== 'ready',
@@ -153,7 +158,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
         value={raw[effort]}
         unknownLabel={unknownLabel}
         onChange={(v) => onChange({ [effort]: v })}
-        disabled={disabled}
+        disabled={disabled || (!choices?.length && !raw[effort] && !agent.effort)}
         inherited={task ? inherited : providerDefault.label}
         options={[
           ...(task ? [providerDefault] : []),
@@ -164,10 +169,14 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
       />
       {!disabled && catalog && !choices?.length && (
         <p className="col-span-full text-xs text-muted-foreground">
-          {!available ? 'This CLI has no confirmed effort flag for this action.'
-            : pair.model ? 'T3 lists no reasoning levels for this selection.'
-            : 'Select an account and model to see supported reasoning levels.'}
+          {!account ? 'Choose a provider / account to see its models.'
+            : !entry ? 'Choose a model to see its reasoning levels.'
+            : !available ? 'Could not verify reasoning support for this action. Refresh T3 models or check the CLI.'
+            : 'T3 lists no reasoning levels for this model on this account.'}
         </p>
+      )}
+      {!disabled && list.canSearch && account && (
+        <MoreModels key={account.id} account={account} list={list} onSelect={selectModel} />
       )}
     </div>
   );
@@ -285,8 +294,6 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
   classic?: boolean;
   onClassicChange?: (enabled: boolean) => void;
 }) {
-  const [search, setSearch] = useState('');
-  const [term, setTerm] = useState('');
   const raw: AgentSettings = task ? taskAgentChoices(task) : board.agentSettings ?? {};
   const executor = resolveAgentSettings(board, classic ? {
     providerOverride: raw.executorProvider, modelOverride: raw.executorModel,
@@ -295,11 +302,10 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
     (!task.threadId && executor.legacy && resolveAgentSettings(board, null, 'task').legacy));
   const reviewer = resolveAgentSettings(board, task ?? null, 'review');
   const subs = resolveSubagents(board, task ?? null);
-  const { query, refresh, models } = useAgentModels([executor.model, reviewer.model, subs.model, search]);
+  const { query, refresh, models } = useAgentModels([executor.model, reviewer.model, subs.model]);
   const unavailable = query.isError || (refresh.isError && refresh.submittedAt >= query.dataUpdatedAt);
   const catalog = unavailable ? undefined : query.data;
   const searching = query.isFetching || refresh.isPending;
-  const canSearch = !searching && (!term.trim() || CatalogId.safeParse(term.trim()).success);
   const previous = task?.runs?.findLast((r) =>
     r.threadRole === 'task' && r.threadId === task.threadId && affectsThreadSelection(r.agentRun),
   )?.agentRun;
@@ -330,25 +336,6 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
           The T3 MCP catalog is unavailable. Saved selections are kept. Reconnect and refresh to use advanced options.
           {executor.legacy && !configure && ' Classic selections still use the original launcher.'}
         </p>
-      )}
-      {(search || catalog?.providers.some((p) => p.omittedModels)) && (
-        <div className="grid min-w-0 gap-1">
-          <p className="text-xs text-muted-foreground">T3 returned a short list. Search by model name or ID to add more choices.</p>
-          {search && !searching && catalog && !catalog.providers.some((p) => p.models.some((m) =>
-            [m.slug, m.name].some((v) => v.toLowerCase().includes(search.toLowerCase())),
-          )) && <p className="text-xs text-warning">No exact text match in the listed models. Try the model ID.</p>}
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Input className="h-7 min-w-0" aria-label="Search T3 models" placeholder="Model name or ID" maxLength={200}
-              value={term} onChange={(e) => setTerm(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter') return;
-                e.preventDefault();
-                if (canSearch) setSearch(term.trim());
-              }} />
-            <Button size="xs" variant="outline" disabled={!canSearch} onClick={() => setSearch(term.trim())}>Search</Button>
-            {search && <Button size="xs" variant="ghost" onClick={() => { setSearch(''); setTerm(''); }}>Clear</Button>}
-          </div>
-        </div>
       )}
       {classic ? (
         <ClassicExecutorPicker board={board} raw={raw} onChange={onChange} />
@@ -410,7 +397,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
           </section>
         </div>
       </details>
-      {!query.isPending && (
+      {!query.isPending && !query.isPlaceholderData && (
         <div aria-live="polite" className="grid gap-1 text-xs text-warning empty:hidden [overflow-wrap:anywhere]">
           {nextError && <p>{retry ? 'Resume' : 'Executor'} · {nextError}</p>}
           {retry?.error && <p>Retry fresh · {retry.error}</p>}

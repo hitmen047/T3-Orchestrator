@@ -21,6 +21,16 @@ export function useT3Models() {
   return useQuery({ queryKey: keys.t3Models, queryFn: api.t3Models, staleTime: 60_000, retry: false });
 }
 
+const moreModelsKey = [...keys.t3AgentModels, 'search'] as const;
+
+/** A failed optional lookup must not disable the saved selection or the other roles. */
+export function useMoreAgentModels(term: string | null) {
+  return useQuery({
+    queryKey: [...moreModelsKey, term], queryFn: () => api.t3AgentModels(term ? [term] : []),
+    enabled: !!term, staleTime: 60_000, retry: false,
+  });
+}
+
 /** T3 can omit less frequently used models. Include selections and explicit searches in the cache key. */
 export function useAgentModels(ids: (string | null)[]) {
   const models = [...new Set(ids.filter((id): id is string => !!id && CatalogId.safeParse(id).success))].sort();
@@ -35,6 +45,8 @@ export function useAgentModels(ids: (string | null)[]) {
     onSuccess: (catalog, ids) => {
       void qc.invalidateQueries({ queryKey: keys.t3AgentModels, refetchType: 'none' });
       qc.setQueryData([...keys.t3AgentModels, ids], catalog);
+      // Drop results from the previous catalog, including removed models for the same account.
+      void qc.resetQueries({ queryKey: moreModelsKey });
     },
     onError: (err) => toast.error('Could not refresh T3 models', { description: errorMessage(err) }),
   });

@@ -73,6 +73,7 @@ export interface SelectOption<V extends string> {
 export function Select<V extends string>({
   value,
   onValueChange,
+  onOpenChange,
   options,
   placeholder,
   className,
@@ -83,6 +84,7 @@ export function Select<V extends string>({
 }: {
   value: V | undefined;
   onValueChange: (v: V) => void;
+  onOpenChange?: (open: boolean) => void;
   options: ReadonlyArray<SelectOption<V>>;
   placeholder?: string;
   className?: string;
@@ -92,7 +94,7 @@ export function Select<V extends string>({
   'aria-label'?: string;
 }) {
   return (
-    <S.Root value={value} onValueChange={(v) => onValueChange(v as V)} disabled={disabled}>
+    <S.Root value={value} onValueChange={(v) => onValueChange(v as V)} onOpenChange={onOpenChange} disabled={disabled}>
       <SelectTrigger id={id} aria-label={ariaLabel} className={cn(size === 'sm' && 'h-7 px-2 text-xs', className)}>
         <S.Value placeholder={placeholder} />
       </SelectTrigger>
