@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
+import { CatalogId, mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { api, errorMessage } from './client';
 import { keys } from './keys';
@@ -23,7 +23,7 @@ export function useT3Models() {
 
 /** T3 can omit less frequently used models. Include selections and explicit searches in the cache key. */
 export function useAgentModels(ids: (string | null)[]) {
-  const models = [...new Set(ids.filter((id): id is string => !!id))].sort();
+  const models = [...new Set(ids.filter((id): id is string => !!id && CatalogId.safeParse(id).success))].sort();
   const query = useQuery({
     queryKey: [...keys.t3AgentModels, models], queryFn: () => api.t3AgentModels(models),
     placeholderData: keepPreviousData, staleTime: 60_000, retry: false,

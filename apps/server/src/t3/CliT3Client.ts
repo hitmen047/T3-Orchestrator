@@ -206,7 +206,15 @@ export class CliT3Client implements T3Client {
     }
     const selection = await this.selectionFor(o.provider, o.model);
     if (o.effort && !selection) throw new Error('A reasoning level requires an account and model.');
-    if (selection) args.push(...selectionArgs({ ...selection, options: o.effort ? [o.effort] : [] }));
+    if (selection && o.effort) args.push(...selectionArgs({ ...selection, options: [o.effort] }));
+    else if (selection) {
+      // Previously stored slugs, including planner models, can predate the public catalog.
+      // Preserve each as a single argv item. The cmd fallback still enforces SAFE_ARG.
+      if ([selection.provider, selection.model].some((id) => /^\s*-|[\0\r\n]/.test(id) || !id.trim())) {
+        throw new Error('Invalid T3 provider or model ID.');
+      }
+      args.push('--provider', selection.provider, '--model', selection.model);
+    }
     if (o.worktree) args.push('--worktree', o.worktree.baseRef, '--branch', o.worktree.branch);
     args.push(o.project, '-');
     const out = await this.exec(args, { stdin: message, timeoutMs: WRITE_TIMEOUT_MS });

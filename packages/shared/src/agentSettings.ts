@@ -8,7 +8,7 @@ export const MAX_SUBAGENTS = 20;
 export const MAX_SUBAGENT_ROLES = 300;
 
 // These are catalog identifiers, never flags. The CLI adapter also validates its final arguments.
-export const CatalogId = z.string().trim().min(1).max(256).regex(/^(?!.* -)[\p{L}\p{N}_][\p{L}\p{N}._:/@+~#() -]*$/u);
+export const CatalogId = z.string().trim().min(1).max(256).regex(/^(?!.* -)[\p{L}\p{N}_@][\p{L}\p{N}._:/@+~#()\[\] -]*$/u);
 const choice = z.union([CatalogId, z.literal(PROVIDER_DEFAULT)]).nullish();
 
 export const BoardAgentSettings = z.strictObject({

@@ -166,6 +166,13 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     expect(calls().filter((c) => c.args[1] === 'send')).toHaveLength(1);
     await client.startThread(first);
     expect(calls().at(-1)!.args).not.toContain('--option');
+    for (const model of ['vendor/model[1m]', '@team/model', 'legacy|model']) {
+      await client.startThread({ ...first, model });
+      expect(calls().at(-1)!.args).toContain(model);
+    }
+    for (const model of ['--wait', ' --env', 'a\n--flag', 'a\0b']) {
+      await expect(client.startThread({ ...first, model })).rejects.toThrow(/Invalid T3/);
+    }
   });
 
   it('keeps account diagnostics out of errors that could reach Activity or logs', async () => {
