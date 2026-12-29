@@ -26,7 +26,10 @@ export const BoardAgentSettings = z.strictObject({
   subagentRoles: z.string().trim().max(MAX_SUBAGENT_ROLES).regex(/^[^\u0000-\u001f]+$|^$/).nullish(),
 });
 
-export const AgentSettings = BoardAgentSettings.extend({ skipAiReview: z.boolean().nullish() });
+export const AgentSettings = BoardAgentSettings.extend({
+  skipAiReview: z.boolean().nullish(),
+  backgroundMode: z.boolean().nullish(),
+});
 export type AgentSettings = z.infer<typeof AgentSettings>;
 export type AgentRole = 'task' | 'review' | 'subagent';
 export type SettingSource = 'task' | 'board' | 'default';
@@ -151,6 +154,8 @@ export interface AgentSelection {
 export interface AgentRunSnapshot {
   requested: ResolvedAgent;
   subagents?: ResolvedSubagents;
+  /** The prompt requests background work. This does not certify desktop isolation. */
+  backgroundMode?: boolean;
   /** An independent review applies to the executor turn that was current when it was queued. */
   reviewTarget?: { threadId: string; runId: string | null };
   action: 'start' | 'configure' | 'continue';

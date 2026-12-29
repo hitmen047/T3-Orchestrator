@@ -221,7 +221,7 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
         return await response.json() as { id: string };
       };
       const task = await request('POST', 'boards/' + h.board.id + '/tasks', {
-        title: 'Проверка', agentSettings: { executorProvider: 'codex-work', executorModel: 'gpt-5.5', executorEffort: 'high' },
+        title: 'Проверка', agentSettings: { executorProvider: 'codex-work', executorModel: 'gpt-5.5', executorEffort: 'high', backgroundMode: true },
       });
       const route = 'tasks/' + task.id;
       await request('POST', route + '/actions/start', {});
@@ -243,6 +243,10 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
       ]);
       expect(delivered.at(-3)!.args).toEqual(['thread', 'configure', '--json', '--provider', 'codex-work', '--model', 'gpt-5.5', 'mcp:abc']);
       expect(delivered.at(-1)!.args).toEqual(['thread', 'send', '--json', 'mcp:abc', '-']);
+      for (const turn of [delivered[0]!, delivered.at(-1)!]) {
+        expect(turn.text.match(/Background mode \(this turn only\)/g)).toHaveLength(1);
+        expect(turn.args.join(' ')).not.toContain('Background mode');
+      }
       expect(delivered.at(-1)!.text).toContain('Теперь можно продолжить.');
       expect(h.openRun(task.id)?.agentRun?.confirmed).toMatchObject({ provider: 'codex-work', effort: null });
     } finally {

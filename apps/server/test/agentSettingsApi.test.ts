@@ -128,6 +128,24 @@ describe('agent settings API', () => {
     read.mockRestore();
   });
 
+  it('persists background mode only on its task and accepts sparse edits without model discovery', async () => {
+    const read = vi.spyOn(h.ctx.t3, 'agentCatalog');
+    const settings = { backgroundMode: true, skipAiReview: true };
+    const { id } = await call('POST', `${board}/tasks`, { title: 'Work quietly', agentSettings: settings });
+    const task = `/api/tasks/${id}`;
+    expect((await call('GET', task)).agentSettings).toEqual(settings);
+    expect((await call('POST', `${board}/tasks`, { title: 'Other' })).agentSettings).toBeNull();
+    await call('PATCH', board, { agentSettings: { backgroundMode: true } }, 400);
+    await call('PATCH', task, { agentSettings: { backgroundMode: 'true' } }, 400);
+    await call('PATCH', task, { priority: 'high' });
+    expect(h.view(id).agentSettings).toEqual(settings);
+    await call('PATCH', task, { agentSettings: { backgroundMode: false } });
+    expect(h.view(id).agentSettings).toEqual({ ...settings, backgroundMode: false });
+    await call('PATCH', task, { agentSettings: { backgroundMode: null } });
+    expect(h.view(id).agentSettings).toEqual({ skipAiReview: true });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('round-trips board defaults and sparse task settings, including explicit false and provider defaults', async () => {
     const defaults = { ...executor, ...reviewer, subagentMode: 'instruction', maxSubagents: 2, subagentRoles: 'Read docs' };
     const created = await call('POST', '/api/boards', { name: 'Two roles', projectPath: h.repo, agentSettings: defaults });

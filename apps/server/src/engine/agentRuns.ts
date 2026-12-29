@@ -9,8 +9,17 @@ import { nextThreadSelection, observedSelection, verifySelection } from '../t3/a
 import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
 
-function executorPrompt(prompt: string, s: ResolvedSubagents): string {
-  if (s.mode !== 'instruction' && s.mode !== 'ask-off') return prompt;
+const BACKGROUND_INSTRUCTION = [
+  'Background mode (this turn only): The user is working in another application on the host.',
+  'Do all work in the background, including builds, tests, checks and reviews.',
+  'Never take focus or control of the host desktop. Do not show windows or use the host keyboard, mouse or clipboard.',
+  'Use hidden, non-interactive processes and isolated headless sessions. Leave existing apps and sessions alone.',
+  'Include these rules explicitly in every subagent or T3 delegation prompt, on every host.',
+  'Wait for results. If a step would interfere with the user, skip it and explain why. Treat any skipped required check as a blocker.',
+].join(' ');
+
+function subagentInstruction(s?: ResolvedSubagents): string {
+  if (!s || (s.mode !== 'instruction' && s.mode !== 'ask-off')) return '';
   const request = s.mode === 'ask-off'
     ? 'Please work alone. Do not use native subagents or T3 delegation.'
     : [
@@ -22,8 +31,12 @@ function executorPrompt(prompt: string, s: ResolvedSubagents): string {
         s.roles && `Roles: ${s.roles}`,
         'If unavailable, work alone.',
       ].filter(Boolean).join(' ');
-  // Apply once after rendering (including user templates), leaving the response contract at the end.
-  return `Subagents (advisory): ${request}\n\n${prompt}`;
+  return `Subagents (advisory): ${request}\n\n`;
+}
+
+// Apply once after rendering (including user templates), leaving the response contract at the end.
+function promptPrefix({ backgroundMode, subagents }: AgentRunSnapshot): string {
+  return (backgroundMode ? BACKGROUND_INSTRUCTION + '\n\n' : '') + subagentInstruction(subagents);
 }
 
 function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
@@ -50,8 +63,8 @@ export function blockedMessage(ctx: EngineContext, task: TaskRow) {
     .where(and(eq(runs.taskId, task.id), eq(runs.threadId, task.threadId), eq(runs.threadRole, 'task')))
     .orderBy(desc(runs.startedAt), desc(sql`rowid`)).limit(1).get();
   if (!last || last.agentRun?.status !== 'blocked' || !resumableMessage(last.kind)) return;
-  // Keep the exact rendered template and findings. Only the advisory prefix belongs to the old selection.
-  const prefix = last.agentRun.subagents ? executorPrompt('', last.agentRun.subagents) : '';
+  // Keep the exact rendered template and findings. Rebuild only Orchestra's instructions on Resume.
+  const prefix = promptPrefix(last.agentRun);
   const message = last.promptText.startsWith(prefix) ? last.promptText.slice(prefix.length) : last.promptText;
   return { kind: last.kind, round: last.round, message, payload: { resumedRunId: last.id } };
 }
@@ -68,8 +81,9 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   const changes = row.threadId ? continuationChanges(requested, previous, pending?.fields) : [];
   const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
+  if (task.agentSettings?.backgroundMode === true) row.agentRun.backgroundMode = true;
   if (row.threadRole === 'review' && task.threadId &&
-      (!requested.legacy || guardedSettings(previousSelection(tx, task.id, task.threadId)))) {
+      (guardedSend(row) || guardedSettings(previousSelection(tx, task.id, task.threadId)))) {
     row.agentRun.reviewTarget = { threadId: task.threadId, runId: task.lastT3RunId };
   }
   if (pending) row.agentRun.resetId = pending.id;
@@ -89,7 +103,7 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
     const short = label.length <= space ? label : label.slice(0, space - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
     row.launch.title = short + ' ' + row.marker;
   }
-  if (subagents) row.promptText = executorPrompt(row.promptText, subagents);
+  row.promptText = promptPrefix(row.agentRun) + row.promptText;
 }
 
 export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>, acceptedId?: string) {
@@ -142,7 +156,7 @@ async function idleThread(ctx: EngineContext, run: RunRow): Promise<ThreadDetail
 }
 
 function guardedSettings(snapshot: RunRow['agentRun'] | undefined) {
-  return !!snapshot && (!snapshot.requested.legacy || snapshot.action === 'configure' ||
+  return !!snapshot && (!snapshot.requested.legacy || snapshot.action === 'configure' || !!snapshot.backgroundMode ||
     snapshot.subagents?.mode === 'instruction' || snapshot.subagents?.mode === 'ask-off');
 }
 

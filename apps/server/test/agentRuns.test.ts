@@ -46,6 +46,8 @@ describe('agent run snapshots', () => {
     await runAction(h.ctx, task.id, 'start', {});
     expect(calls('start')[0]).toMatchObject({ provider: 'old', model: 'special' });
     expect(calls('start')[0]!.message).not.toContain('Subagents (advisory)');
+    expect(calls('start')[0]!.message).not.toContain('Background mode');
+    expect(h.openRun(task.id)?.agentRun).not.toHaveProperty('backgroundMode');
     await h.finish(task.id, implDone());
     expect(calls('start')[1]).toMatchObject({ provider: 'shared', model: 'critic' });
     await h.finish(task.id, reviewPass());
@@ -125,9 +127,53 @@ describe('agent run snapshots', () => {
     expect(calls('send')).toHaveLength(0);
   });
 
+  it('requests background work for the entire review loop and can return to normal in the same thread', async () => {
+    h = await setup({ board: { autoRun: true } });
+    const catalog = vi.spyOn(h.fake, 'agentCatalog');
+    const t = h.newTask({ title, agentSettings: { backgroundMode: true } });
+    await runAction(h.ctx, t.id, 'move-to-ready', {});
+    await h.engine.scheduler.run();
+    const thread = h.task(t.id).threadId;
+    await h.finish(t.id, implDone());
+    await h.finish(t.id, reviewChanges());
+    await h.finish(t.id, implDone());
+    await h.finish(t.id, reviewPass());
+    const history = taskDetailView(h.db, t.id, { staleAfterMinutes: 15 })!.runs;
+    expect(history.map((run) => run.kind)).toEqual(['implement', 'review', 'fix', 'review']);
+    const starts = calls('start');
+    const delivered = [starts[0], starts[1], calls('send')[0], starts[2]];
+    for (const [i, run] of history.entries()) {
+      expect(run.agentRun).toMatchObject({ backgroundMode: true, status: 'sent' });
+      expect(delivered[i]?.message).toBe(run.promptText);
+      expect(run.promptText.match(/Background mode \(this turn only\)/g)).toHaveLength(1);
+      for (const part of ['builds, tests, checks and reviews', 'Never take focus or control', 'headless', 'every subagent or T3 delegation prompt', 'skip it and explain why']) {
+        expect(run.promptText).toContain(part);
+      }
+      expect(run.promptText).not.toContain('Subagents (advisory)');
+    }
+    patchTask(h.ctx, t.id, { agentSettings: { backgroundMode: null } });
+    await runAction(h.ctx, t.id, 'request-changes', { text: 'Ordinary follow-up' });
+    expect(calls('send')[1]!.message).not.toContain('Background mode');
+    expect(calls('send')[1]!.message).toContain('Ordinary follow-up');
+    expect(h.task(t.id).threadId).toBe(thread);
+    expect(h.runsOf(t.id)[0]!.agentRun?.backgroundMode).toBe(true);
+    expect(h.openRun(t.id)?.agentRun).not.toHaveProperty('backgroundMode');
+    // A change during implementation applies to the next review, never to a turn already sent.
+    patchTask(h.ctx, t.id, { agentSettings: { backgroundMode: true } });
+    expect(h.openRun(t.id)?.promptText).not.toContain('Background mode');
+    await h.finish(t.id, implDone());
+    expect(calls('start')[3]!.message).toContain('Background mode');
+    await h.finish(t.id, reviewPass());
+    patchTask(h.ctx, t.id, { agentSettings: { backgroundMode: false } });
+    await runAction(h.ctx, t.id, 'rerun-review', {});
+    expect(calls('start')[4]!.message).not.toContain('Background mode');
+    expect(catalog).not.toHaveBeenCalled();
+    expect(calls('configure')).toHaveLength(0);
+  });
+
   it('saves overrides before Auto-run and freezes the request across board edits and duplicate launches', async () => {
     h = await setup({ board: { autoRun: true, agentSettings: { ...executor, ...advice } } });
-    const task = h.newTask({ title, agentSettings: { executorProvider: 'codex-work' } });
+    const task = h.newTask({ title, agentSettings: { executorProvider: 'codex-work', backgroundMode: true } });
     await runAction(h.ctx, task.id, 'move-to-ready', {});
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -135,6 +181,7 @@ describe('agent run snapshots', () => {
     vi.spyOn(h.fake, 'modelCatalog').mockImplementationOnce(async () => { await gate; return original(); });
     const running = h.engine.scheduler.run();
     const queued = h.openRun(task.id)!;
+    patchTask(h.ctx, task.id, { agentSettings: { backgroundMode: null } });
     expect(queued.agentRun?.requested).toMatchObject({ provider: 'codex-work', effort: 'high', sources: { provider: 'task', effort: 'board' } });
     await launchRun(h.ctx, queued.id);
     await patchBoard(h.ctx, h.board.id, { agentSettings: { executorEffort: 'medium', maxSubagents: 4 } });
@@ -142,6 +189,7 @@ describe('agent run snapshots', () => {
     await running;
     expect(calls('start')).toHaveLength(1);
     expect(calls('start')[0]).toMatchObject({ ...started, provider: 'codex-work' });
+    expect(calls('start')[0]!.message).toContain('Background mode');
     expect(calls('send')).toEqual([]);
     const snapshot = taskDetailView(h.db, task.id, { staleAfterMinutes: 15 })!.runs[0]!.agentRun!;
     expect(snapshot).toMatchObject({
@@ -201,6 +249,22 @@ describe('agent run snapshots', () => {
     await h.finish(task.id, reviewChanges());
     expect(h.task(task.id)).toMatchObject({ stage: 'human_review', fixRound: 1 });
     expect(calls('send')).toHaveLength(1);
+  });
+
+  it('removes obsolete background instructions from a blocked message while preserving the original user text', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { backgroundMode: true, subagentMode: 'ask-off', executorEffort: 'low' } });
+    h.fake.failNextConfigure = true;
+    const text = 'Keep this exact feedback';
+    await runAction(h.ctx, task.id, 'send-message', { text });
+    expect(h.runsOf(task.id).at(-1)!.promptText).toContain('Background mode');
+    expect(calls('send')).toHaveLength(0);
+    patchTask(h.ctx, task.id, { agentSettings: { backgroundMode: null } });
+    await runAction(h.ctx, task.id, 'resume', { note: text });
+    const prompt = calls('send')[0]!.message;
+    expect(prompt).not.toContain('Background mode');
+    expect(prompt.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+    expect(prompt.split(text)).toHaveLength(2);
   });
 
   it.each(['send-message', 'request-changes'] as const)('resumes the original blocked %s and preserves additional feedback', async (action) => {
@@ -291,13 +355,14 @@ describe('agent run snapshots', () => {
     h = await setup({ board: { agentSettings: { ...executor, ...advice } } });
     fs.mkdirSync(h.ctx.config.promptsOverrideDir, { recursive: true });
     fs.writeFileSync(path.join(h.ctx.config.promptsOverrideDir, 'implement.md'), 'Custom: {{description}}\nKeep this final format');
-    const t = h.newTask({ title, description: 'Текст пользователя' });
+    const t = h.newTask({ title, description: 'Текст пользователя', agentSettings: { backgroundMode: true } });
     await runAction(h.ctx, t.id, 'start', {});
     const prompt = calls('start')[0]!.message;
     for (const expected of ['at most 2', 'codex', 'gpt-5.5-mini', 'low', 'Review tests', 'Do not delegate recursively']) {
       expect(prompt).toContain(expected);
     }
     expect(prompt.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+    expect(prompt.match(/Background mode/g)).toHaveLength(1);
     expect(prompt.endsWith('Custom: Текст пользователя\nKeep this final format\n')).toBe(true);
     for (const subagentMode of ['default', 'ask-off', 'off', 'managed'] as const) {
       const other = h.newTask({ title, agentSettings: { subagentMode } });
@@ -452,14 +517,16 @@ describe('failures and recovery', () => {
     expect(h.openRun(task.id)!.agentRun?.confirmed).toEqual({ provider: 'codex', model: 'gpt-5.5' });
     expect(calls('configure')).toHaveLength(0);
     expect(calls('send')).toHaveLength(1);
-    const advisory = h.newTask({ title, agentSettings: { subagentMode: 'ask-off' } });
     await patchBoard(h.ctx, h.board.id, { agentSettings: null });
-    await runAction(h.ctx, advisory.id, 'start', {});
-    await h.finish(advisory.id, implDone());
-    h.fake.externalRun(h.task(advisory.id).threadId!);
-    await runAction(h.ctx, advisory.id, 'request-changes', { text: 'again' });
-    expect(h.task(advisory.id).lastMessage).toContain('busy');
-    expect(calls('send')).toHaveLength(1);
+    for (const agentSettings of [{ subagentMode: 'ask-off' }, { backgroundMode: true }] as const) {
+      const advisory = h.newTask({ title, agentSettings });
+      await runAction(h.ctx, advisory.id, 'start', {});
+      await h.finish(advisory.id, implDone());
+      h.fake.externalRun(h.task(advisory.id).threadId!);
+      await runAction(h.ctx, advisory.id, 'request-changes', { text: 'again' });
+      expect(h.task(advisory.id).lastMessage).toContain('busy');
+      expect(calls('send')).toHaveLength(1);
+    }
   });
 
   it('rejects a failed effort reset and incompatible cross-model changes with extra options', async () => {
