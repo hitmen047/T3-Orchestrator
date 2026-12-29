@@ -4,6 +4,7 @@ import {
   PROVIDER_DEFAULT,
   checkAgent,
   continuationChanges,
+  continuationIssue,
   resolveAgentSettings,
   resolveSubagents,
   subagentIssue,
@@ -285,6 +286,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const configure = changes.length > 0;
   const keep = !!task?.threadId && !configure;
   const next = checkAgent(executor, catalog, keep ? 'instruction' : configure ? 'configure' : 'start');
+  const nextError = next.error ?? continuationIssue(executor, changes);
   const disabledReview = !board.aiReview || !!raw.skipAiReview;
   const trivial = task?.complexity === 'trivial' && board.skipReviewForTrivial;
   const review = checkAgent(reviewer, catalog, 'start');
@@ -304,7 +306,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
       <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={!!task?.threadId && task.stage !== 'failed'} onChange={onChange} />
       <p className="text-xs text-muted-foreground">
         {keep ? 'Send keeps the current T3 thread settings, including manual choices.'
-          : configure ? `Before the next message Orchestra will reconfigure ${changes.join(', ')} and check the existing thread.`
+          : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. A model change may require adjusting other options in T3 first.`
           : 'Start and Auto-run use the saved selection on the first turn.'}
         {task?.stage === 'failed' && ' Retry fresh starts a new thread using the saved selection.'}
         {next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}
@@ -344,7 +346,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
       </details>
       {!query.isPending && (
         <div aria-live="polite" className="grid gap-1 text-xs text-warning empty:hidden [overflow-wrap:anywhere]">
-          {next.error && <p>Executor · {next.error}</p>}
+          {nextError && <p>Executor · {nextError}</p>}
           {subError && <p>Subagents · {subError}</p>}
           {!disabledReview && review.error && <p>AI review · {review.error}</p>}
         </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AgentSettings, checkAgent, continuationChanges, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings,
+  AgentSettings, checkAgent, continuationChanges, continuationIssue, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings,
   resolveSubagents, subagentIssue, type AgentRunSnapshot, type T3ModelCatalogView,
 } from './index.ts';
 
@@ -78,5 +78,14 @@ describe('agent settings', () => {
       { executorProvider: '--help' }, { reviewerModel: 'a & b' }, { executorEffort: 'high --wait' }, { options: ['--wait'] }]) {
       expect(AgentSettings.safeParse(input).success).toBe(false);
     }
+  });
+
+  it('leaves legacy threads alone and flags an unresolved project reset before sending', () => {
+    const current = resolveAgentSettings(board, null, 'task');
+    const legacy = resolveAgentSettings({ ...board, defaultProvider: 'another' }, null, 'task');
+    expect(continuationChanges(legacy, { requested: current, action: 'start', status: 'sent' })).toEqual([]);
+    const reset = resolveAgentSettings(board, { agentSettings: { executorProvider: PROVIDER_DEFAULT } }, 'task');
+    expect(continuationIssue(reset, ['provider'])).toContain('project default');
+    expect(continuationIssue(reset, ['effort'])).toBeUndefined();
   });
 });

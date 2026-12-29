@@ -147,10 +147,21 @@ export interface AgentRunSnapshot {
 export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null): AgentField[] {
   const last = previous?.requested;
   if (!last) return next.explicit;
+  // Older boards only chose a model when creating a thread. Changing their shared defaults
+  // must not turn an ordinary send into a configure call.
+  if (last.legacy && next.legacy) return [];
   return (['provider', 'model', 'effort'] as const).filter((field) =>
     next[field] !== last[field] || next.sources[field] !== last.sources[field] ||
-    next.explicit.includes(field) !== last.explicit.includes(field),
+    next.explicit.includes(field) !== last.explicit.includes(field) ||
+    (previous.mismatch && previous.sent?.[field] != null && previous.sent[field] !== previous.confirmed?.[field]),
   );
+}
+
+/** Without a project selection the CLI cannot turn an existing thread back into a new project-default thread. */
+export function continuationIssue(next: ResolvedAgent, changes: AgentField[]) {
+  if (changes.includes('provider') && !next.provider && !next.model) {
+    return 'T3 does not report the project default for this thread. Pick an account to switch, or keep the thread selection.';
+  }
 }
 
 /** Both the next-run preview and the server use these checks. No guessing an effort from a model name. */

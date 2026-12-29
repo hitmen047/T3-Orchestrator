@@ -20,7 +20,7 @@ function selection(s: AgentSelection) {
 /** History uses only the stored run. Model and board changes never affect these labels. */
 export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
   const { action, requested, sent, confirmed, status, subagents, reason } = snapshot;
-  const warning = status === 'blocked' || status === 'uncertain';
+  const warning = status === 'blocked' || status === 'uncertain' || snapshot.mismatch;
   const advisory = subagents?.mode === 'instruction' || subagents?.mode === 'ask-off';
   return (
     <div className="mt-2 grid gap-1 rounded-md border border-border bg-surface px-2.5 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -29,7 +29,10 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
         {action === 'continue' ? ' · keep thread selection' : action === 'configure' ? ' · configure before send' : ' · first turn'}
       </p>
       <p>{action === 'continue' ? 'Saved defaults' : 'Requested'} · {selection(requested)}</p>
-      {sent && <p>Passed to T3 · {selection(sent)}</p>}
+      {sent && <p>{status === 'sent' || action === 'configure' ? 'Passed to T3' : 'Attempted'} · {selection(sent)}</p>}
+      {action === 'start' && !requested.provider && !requested.model && status === 'sent' && (
+        <p>Project default · no model flags</p>
+      )}
       {confirmed ? (
         <p className="text-foreground">T3 confirmed · {selection(confirmed)}</p>
       ) : status === 'sent' && <p>T3 did not report the applied settings.</p>}

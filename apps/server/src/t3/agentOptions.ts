@@ -1,5 +1,5 @@
 // Keep discovery, wire-format parsing and argv generation independent of the task engine.
-import { CatalogId, checkAgent, type AgentField, type AgentSelection, type ResolvedAgent, type T3ModelCatalogView, type T3ModelView } from '@t3-orchestra/shared';
+import { CatalogId, checkAgent, continuationIssue, type AgentField, type AgentSelection, type ResolvedAgent, type T3ModelCatalogView, type T3ModelView } from '@t3-orchestra/shared';
 
 type Capabilities = NonNullable<T3ModelCatalogView['capabilities']>;
 export interface ModelOption {
@@ -98,9 +98,8 @@ export function nextThreadSelection(
 ): ThreadSelection {
   const changeAccount = changes.includes('provider');
   const changeModel = changeAccount || changes.includes('model');
-  if (changeAccount && !requested.provider && !requested.model) {
-    throw new Error('T3 does not report the project default for this thread. Pick an account to switch, or keep the thread selection.');
-  }
+  const issue = continuationIssue(requested, changes);
+  if (issue) throw new Error(issue);
   const prior = catalog.providers.find((p) => p.id === current.provider)?.models.find((m) => m.slug === current.model);
   const level = observedSelection(current, prior?.effort?.id);
   const target = {

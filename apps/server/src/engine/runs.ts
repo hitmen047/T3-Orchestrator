@@ -36,7 +36,7 @@ import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsi
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
-import { captureAgentRun, confirmStart, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
+import { captureAgentRun, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
 
 const log = childLog('runs');
 
@@ -209,7 +209,7 @@ async function recoverStart(ctx: EngineContext, run: RunRow, err: unknown): Prom
 
 async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promise<void> {
   try {
-    const protectedSend = run.agentRun && (!run.agentRun.requested.legacy || run.agentRun.action === 'configure');
+    const protectedSend = guardedSend(run);
     const { thread, messages } = await ctx.t3.show(run.threadId!, { messages: protectedSend ? 50 : 1 });
     if (thread.latestRunId && thread.latestRunId !== run.baselineRunId) {
       if (protectedSend && !messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' && m.text.trim() === run.promptText.trim())) {
@@ -672,7 +672,10 @@ export async function sendTaskMessage(
   const r = transition(ctx, taskId, o.event, {
     actor: o.actor === 'user' ? 'user' : 'reconciler',
     payload: { kind: o.kind, ...o.payload },
-    patch: { ...o.patch, lastT3RunId: baseline },
+    patch: (current) => {
+      if (current.threadId !== task.threadId) throw new AppError('ILLEGAL_TRANSITION', 'The task thread changed. Refresh before sending.', 409);
+      return { ...o.patch, lastT3RunId: baseline };
+    },
     also: (tx) => {
       o.also?.(tx);
       runId = insertRun(tx, {

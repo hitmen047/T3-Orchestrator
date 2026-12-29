@@ -56,10 +56,21 @@ function observedPair(thread: ThreadDetail): AgentSelection | undefined {
 
 async function idleThread(ctx: EngineContext, run: RunRow): Promise<ThreadDetail> {
   const { thread } = await ctx.t3.show(run.threadId!, { messages: 1 });
-  if (thread.activeRunId || thread.latestRunId !== run.baselineRunId || !isFinishedGroup(threadStatusGroup(thread))) {
+  if (thread.archived || thread.activeRunId || thread.latestRunId !== run.baselineRunId || !isFinishedGroup(threadStatusGroup(thread))) {
     throw new Error('The thread is busy, waiting for input or changed in T3. Check it in T3 before sending again.');
   }
   return thread;
+}
+
+/** Unchanged legacy sends keep Orchestra's original queuing behavior. */
+export function guardedSend(run: RunRow) {
+  const snapshot = run.agentRun;
+  return !!snapshot && (!snapshot.requested.legacy || snapshot.action === 'configure' ||
+    snapshot.subagents?.mode === 'instruction' || snapshot.subagents?.mode === 'ask-off');
+}
+
+function reasoningKey(catalog: T3ModelCatalogView, selection: AgentSelection) {
+  return catalog.providers.find((p) => p.id === selection.provider)?.models.find((m) => m.slug === selection.model)?.effort?.id;
 }
 
 async function freshCatalog(ctx: EngineContext): Promise<T3ModelCatalogView> {
@@ -76,7 +87,8 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   if (!snapshot) return {};
   const { requested, action, changes, subagents } = snapshot;
   const checkChildren = subagents?.mode === 'instruction' && (subagents.provider || subagents.model || subagents.effort);
-  const catalog = !requested.legacy || action === 'configure' || checkChildren ? await freshCatalog(ctx) : undefined;
+  const checkAccount = !requested.legacy && (requested.provider || requested.model || requested.effort);
+  const catalog = checkAccount || action === 'configure' || checkChildren ? await freshCatalog(ctx) : undefined;
   if (subagents) {
     const error = subagentIssue(subagents, catalog);
     if (error) throw new Error(error);
@@ -89,7 +101,8 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
 
   if (action === 'start') {
     const sent: AgentSelection = selection;
-    recordAgentRun(ctx, run, { status: 'sending', sent });
+    // A partial legacy pair is completed by the old adapter. Only record known CLI arguments.
+    recordAgentRun(ctx, run, { status: 'sending', sent: sent.provider && sent.model ? sent : undefined });
     return {
       provider: sent.provider, model: sent.model,
       ...(sent.effort && sent.effortKey && { effort: { id: sent.effortKey, value: sent.effort } }),
@@ -101,7 +114,8 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     await idleThread(ctx, run);
     const current = await ctx.t3.threadSelection(run.threadId!);
     const target = nextThreadSelection(current, requested, changes!, catalog);
-    const key = catalog.providers.find((p) => p.id === target.provider)?.models.find((m) => m.slug === target.model)?.effort?.id;
+    const key = reasoningKey(catalog, target);
+    await idleThread(ctx, run);
     const applied = await ctx.t3.configureThread(run.threadId!, target);
     verifySelection(target, applied);
     recordAgentRun(ctx, run, { sent: observedSelection(target, key), confirmed: observedSelection(applied, key) });
@@ -109,9 +123,19 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     if ((latest.providerInstanceId && latest.providerInstanceId !== target.provider) || (latest.model && latest.model !== target.model)) {
       throw new Error('The selection changed in T3 before send. Check the thread and try again.');
     }
-  } else if (!requested.legacy || checkChildren) {
+  } else if (guardedSend(run)) {
+    // This is a read only. An unchanged board selection does not override manual changes in T3.
+    let confirmed: AgentSelection | undefined;
+    if (catalog?.capabilities?.configure) {
+      const selection = await ctx.t3.threadSelection(run.threadId!).catch(() => undefined);
+      if (selection) confirmed = observedSelection(selection, reasoningKey(catalog, selection));
+    }
     const current = await idleThread(ctx, run);
-    recordAgentRun(ctx, run, { confirmed: observedPair(current) });
+    const pair = observedPair(current);
+    if (pair && confirmed && (pair.provider !== confirmed.provider || pair.model !== confirmed.model)) {
+      throw new Error('The selection changed in T3 before send. Check the thread and try again.');
+    }
+    recordAgentRun(ctx, run, { confirmed: confirmed ?? pair });
   }
   recordAgentRun(ctx, run, { status: 'sending' });
   return {};
@@ -122,16 +146,18 @@ export async function confirmStart(ctx: EngineContext, run: RunRow, threadId: st
   if (!run.agentRun) return;
   const { sent, requested } = run.agentRun;
   let confirmed = detail ? observedPair(detail) : undefined;
-  if (!requested.legacy) {
+  if (!requested.legacy && sent) {
     try {
-      if ((await ctx.t3.modelCatalog()).capabilities?.configure) {
-        confirmed = observedSelection(await ctx.t3.threadSelection(threadId), sent?.effortKey);
+      const catalog = await ctx.t3.modelCatalog();
+      if (catalog.capabilities?.configure) {
+        const selection = await ctx.t3.threadSelection(threadId);
+        confirmed = observedSelection(selection, reasoningKey(catalog, selection) ?? sent?.effortKey);
       }
     } catch {
       // Older clients may expose only the provider/model from show.
     }
   }
-  const mismatch = !!confirmed && !!sent && (
+  const mismatch = !requested.legacy && !!confirmed && !!sent && (
     (!!sent.provider && confirmed.provider !== sent.provider) ||
     (!!sent.model && confirmed.model !== sent.model) ||
     (!!sent.effort && confirmed.effort !== undefined && confirmed.effort !== sent.effort)

@@ -51,6 +51,7 @@ describe('agent run snapshots', () => {
     await h.finish(task.id, reviewPass());
     const thread = h.fake.get(h.task(task.id).threadId!);
     thread.detail.model = 'manually-set';
+    await patchBoard(h.ctx, h.board.id, { defaultModel: 'changed', defaultProvider: 'another' });
     await runAction(h.ctx, task.id, 'send-message', { text: 'next' });
     expect(thread.detail.model).toBe('manually-set');
     expect(catalog).not.toHaveBeenCalled();
@@ -124,10 +125,11 @@ describe('agent run snapshots', () => {
     expect(JSON.stringify(h.openRun(t.id)!.agentRun)).not.toContain('serviceTier');
     await h.finish(t.id, implDone());
     saved.detail.model = 'gpt-5.5-mini';
+    saved.options!.push({ id: 'reasoningEffort', value: 'low' });
     await runAction(h.ctx, t.id, 'send-message', { text: 'more' });
     expect(saved.detail.model).toBe('gpt-5.5-mini');
     expect(calls('configure')).toHaveLength(1);
-    expect(h.openRun(t.id)!.agentRun).toMatchObject({ action: 'continue', confirmed: { model: 'gpt-5.5-mini' } });
+    expect(h.openRun(t.id)!.agentRun).toMatchObject({ action: 'continue', confirmed: { model: 'gpt-5.5-mini', effort: 'low' } });
   });
 
   it('can switch account before Request changes and send Resume and Retry fresh to the executor', async () => {
@@ -240,6 +242,48 @@ describe('failures and recovery', () => {
     expect(calls('send')).toEqual([]);
     expect(h.task(task.id).stage).toBe('failed');
     expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('blocked');
+  });
+
+  it('does not configure if another run appeared while reading the current options', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'medium' } });
+    const read = h.fake.threadSelection.bind(h.fake);
+    vi.spyOn(h.fake, 'threadSelection').mockImplementationOnce(async (id) => {
+      const selection = await read(id);
+      h.fake.externalRun(id);
+      return selection;
+    });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'review' });
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(0);
+    expect(h.task(task.id).lastMessage).toContain('busy');
+  });
+
+  it('admits one of two concurrent sends and never duplicates configuration', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });
+    const turns = await Promise.allSettled(['one', 'two'].map((text) => runAction(h.ctx, task.id, 'send-message', { text })));
+    expect(turns.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(calls('configure')).toHaveLength(1);
+    expect(calls('send')).toHaveLength(1);
+    expect(h.runsOf(task.id)).toHaveLength(2);
+  });
+
+  it('falls back to a partial read on an unchanged thread and refuses a busy advisory-only turn', async () => {
+    const task = await humanReview();
+    vi.spyOn(h.fake, 'threadSelection').mockRejectedValueOnce(new Error('read unavailable'));
+    await runAction(h.ctx, task.id, 'send-message', { text: 'go' });
+    expect(h.openRun(task.id)!.agentRun?.confirmed).toEqual({ provider: 'codex', model: 'gpt-5.5' });
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(1);
+    const advisory = h.newTask({ title, agentSettings: { subagentMode: 'ask-off' } });
+    await patchBoard(h.ctx, h.board.id, { agentSettings: null });
+    await runAction(h.ctx, advisory.id, 'start', {});
+    await h.finish(advisory.id, implDone());
+    h.fake.externalRun(h.task(advisory.id).threadId!);
+    await runAction(h.ctx, advisory.id, 'request-changes', { text: 'again' });
+    expect(h.task(advisory.id).lastMessage).toContain('busy');
+    expect(calls('send')).toHaveLength(1);
   });
 
   it('rejects a failed effort reset and incompatible cross-model changes with extra options', async () => {
