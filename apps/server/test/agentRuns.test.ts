@@ -221,6 +221,22 @@ describe('agent run snapshots', () => {
     expect(calls('send')).toHaveLength(1);
   });
 
+  it.each(['send-message', 'request-changes'] as const)('preserves a Resume correction contained in the previous %s', async (action) => {
+    const task = await humanReview({ ...executor, ...advice });
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'medium' } });
+    h.fake.failNextConfigure = true;
+    await runAction(h.ctx, task.id, action, { text: 'не удаляй лог' });
+    h.fake.failNextConfigure = true;
+    await runAction(h.ctx, task.id, 'resume', { note: 'удаляй лог' });
+    expect(calls('send')).toHaveLength(0);
+    await runAction(h.ctx, task.id, 'resume', { note: 'удаляй лог' });
+    const message = calls('send')[0]!.message;
+    expect(message).toContain('Latest user note (takes precedence): удаляй лог\n\n');
+    expect(message.match(/Latest user note/g)).toHaveLength(1);
+    expect(message).toContain('не удаляй лог');
+    expect(message.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+  });
+
   it('never replays an uncertain message even after an explicit Resume', async () => {
     const task = await humanReview();
     h.fake.failNextSend = { afterSend: true };

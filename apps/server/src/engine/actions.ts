@@ -65,6 +65,13 @@ function requireText(body: TaskActionBody, what: string): string {
   return t;
 }
 
+function feedbackPrompt(ctx: EngineContext, task: TaskRow, kind: 'changes' | 'followup', text: string) {
+  const input = kind === 'changes' ? { feedback: text } : { message: text };
+  return ctx.prompts.render(kind, {
+    ...input, num: task.number, branch: task.branch ?? '', designDir: nextDesignDir(ctx, task.id),
+  });
+}
+
 export async function runAction(ctx: EngineContext, taskId: string, action: TaskAction, body: TaskActionBody): Promise<TaskRow> {
   const task = getTaskOrThrow(ctx, taskId);
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
@@ -97,8 +104,18 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
     case 'resume': {
       if (task.stage !== 'failed') throw new AppError('ILLEGAL_TRANSITION', 'only failed tasks can be resumed', 409);
       const note = body.note?.trim() || body.text?.trim() || '';
-      const blocked = blockedMessage(ctx, task, note);
-      if (blocked) return sendTaskMessage(ctx, taskId, { ...blocked, event: { type: 'user.resume' }, actor: 'user' });
+      const blocked = blockedMessage(ctx, task);
+      if (blocked) {
+        // The composer retains an unsent draft. Only suppress an exact repeat of that draft.
+        // A correction may be a substring of the original request or the surrounding template.
+        const { kind, message } = blocked;
+        const clarification = `Latest user note (takes precedence): ${note}\n\n`;
+        const repeated = message.startsWith(clarification) || (note && (kind === 'changes' || kind === 'followup') &&
+          message.includes(note) && feedbackPrompt(ctx, task, kind, note) === message);
+        return sendTaskMessage(ctx, taskId, {
+          ...blocked, message: note && !repeated ? clarification + message : message, event: { type: 'user.resume' }, actor: 'user',
+        });
+      }
       const message = ctx.prompts.render('resume', { num: task.number, status: task.lastThreadStatus ?? task.stageReason ?? 'unknown', note });
       return sendTaskMessage(ctx, taskId, { kind: 'resume', message, event: { type: 'user.resume' }, actor: 'user' });
     }
@@ -109,13 +126,13 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
 
     case 'request-changes': {
       const feedback = requireText(body, 'Request changes');
-      const message = ctx.prompts.render('changes', { num: task.number, feedback, branch: task.branch ?? '', designDir: nextDesignDir(ctx, taskId) });
+      const message = feedbackPrompt(ctx, task, 'changes', feedback);
       return sendTaskMessage(ctx, taskId, { kind: 'changes', message, event: { type: 'user.request_changes' }, actor: 'user', patch: { fixRound: 0 } });
     }
 
     case 'send-message': {
       const text = requireText(body, 'Send message');
-      const message = ctx.prompts.render('followup', { num: task.number, message: text, branch: task.branch ?? '', designDir: nextDesignDir(ctx, taskId) });
+      const message = feedbackPrompt(ctx, task, 'followup', text);
       return sendTaskMessage(ctx, taskId, { kind: 'followup', message, event: { type: 'user.send_message' }, actor: 'user' });
     }
 

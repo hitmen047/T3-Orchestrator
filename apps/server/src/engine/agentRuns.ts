@@ -44,7 +44,7 @@ export function blockedRunReason(run: RunRow, reason: string) {
 }
 
 /** Only an explicit Resume may re-use the most recent definitely unsent request. Never replay a PR or a rebase. */
-export function blockedMessage(ctx: EngineContext, task: TaskRow, note: string) {
+export function blockedMessage(ctx: EngineContext, task: TaskRow) {
   if (task.stageReason !== 'start_failed' || !task.threadId) return;
   const last = ctx.db.select().from(runs)
     .where(and(eq(runs.taskId, task.id), eq(runs.threadId, task.threadId), eq(runs.threadRole, 'task')))
@@ -52,8 +52,7 @@ export function blockedMessage(ctx: EngineContext, task: TaskRow, note: string) 
   if (!last || last.agentRun?.status !== 'blocked' || !resumableMessage(last.kind)) return;
   // Keep the exact rendered template and findings. Only the advisory prefix belongs to the old selection.
   const prefix = last.agentRun.subagents ? executorPrompt('', last.agentRun.subagents) : '';
-  const prompt = last.promptText.startsWith(prefix) ? last.promptText.slice(prefix.length) : last.promptText;
-  const message = note && !prompt.includes(note) ? `Additional user note: ${note}\n\n${prompt}` : prompt;
+  const message = last.promptText.startsWith(prefix) ? last.promptText.slice(prefix.length) : last.promptText;
   return { kind: last.kind, round: last.round, message, payload: { resumedRunId: last.id } };
 }
 
