@@ -19,6 +19,8 @@ export function useTaskDetail(taskId: string | undefined) {
     queryKey: keys.task(taskId ?? ''),
     queryFn: () => api.task(taskId as string),
     enabled: Boolean(taskId),
+    // Board SSE events can refresh a closed drawer's task timestamp without its run history.
+    refetchOnMount: 'always',
   });
 }
 

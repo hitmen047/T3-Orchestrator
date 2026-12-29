@@ -2,6 +2,7 @@ import {
   MAX_SUBAGENT_ROLES,
   MAX_SUBAGENTS,
   PROVIDER_DEFAULT,
+  affectsThreadSelection,
   checkAgent,
   continuationChanges,
   continuationIssue,
@@ -280,7 +281,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const reviewer = resolveAgentSettings(board, task ?? null, 'review');
   const subs = resolveSubagents(board, task ?? null);
   const previous = task?.runs?.findLast((r) =>
-    r.threadRole === 'task' && r.threadId === task.threadId && r.agentRun?.status === 'sent',
+    r.threadRole === 'task' && r.threadId === task.threadId && affectsThreadSelection(r.agentRun),
   )?.agentRun;
   const changes = task?.threadId ? continuationChanges(executor, previous) : [];
   const configure = changes.length > 0;

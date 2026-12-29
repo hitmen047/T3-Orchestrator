@@ -225,6 +225,28 @@ describe('failures and recovery', () => {
     expect(h.openRun(task.id)!.agentRun?.confirmed?.effort).toBe('low');
   });
 
+  it.each(['send failed', 'configure timed out'])('reconciles an account switch even when %s', async (failure) => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorProvider: 'codex-work' } });
+    if (failure === 'send failed') {
+      h.fake.failNextSend = { afterSend: false };
+    } else {
+      const configure = h.fake.configureThread.bind(h.fake);
+      vi.spyOn(h.fake, 'configureThread').mockImplementationOnce(async (id, target) => {
+        await configure(id, target);
+        throw new T3CliError({ message: 'timed out', timedOut: true, code: 'ETIMEDOUT' });
+      });
+    }
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'more' });
+    expect(h.task(task.id).stage).toBe('failed');
+    expect(h.fake.get(task.threadId!).detail.providerInstanceId).toBe('codex-work');
+    patchTask(h.ctx, task.id, { agentSettings: { executorProvider: null } });
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(calls('configure').map((c) => c.provider)).toEqual(['codex-work', 'codex']);
+    expect(h.openRun(task.id)?.agentRun?.confirmed).toMatchObject({ provider: 'codex', effort: 'high' });
+    expect(h.fake.get(task.threadId!).detail.providerInstanceId).toBe('codex');
+  });
+
   it('blocks busy threads and races after configure without adopting an unrelated turn', async () => {
     const task = await humanReview();
     patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });

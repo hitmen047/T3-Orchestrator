@@ -478,6 +478,9 @@ export function notifyFailed(ctx: EngineContext, task: TaskRow, runId: string, w
 
 /** The run's thread is gone (spec §15.2). */
 export function threadMissing(ctx: EngineContext, run: RunRow) {
+  if (run.agentRun?.status === 'sending') {
+    recordAgentRun(ctx, run, { status: 'uncertain', reason: 'T3 could not find the thread. Check delivery before retrying.' });
+  }
   log.warn({ runId: run.id, threadId: run.threadId }, 'thread missing');
   const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'lost', error: 'thread no longer exists in T3' });
   if (run.threadRole === 'insight') {

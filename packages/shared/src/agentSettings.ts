@@ -137,6 +137,8 @@ export interface AgentRunSnapshot {
   changes?: AgentField[];
   /** Used only when a subsequent catalog no longer identifies an option we previously set. */
   previousEffort?: Pick<AgentSelection, 'provider' | 'model' | 'effortKey'>;
+  /** Durable intent before the write. Configure can succeed independently of the message. */
+  configureTarget?: AgentSelection;
   status: 'requested' | 'prepared' | 'sending' | 'sent' | 'blocked' | 'uncertain';
   /** A confirmed discrepancy is different from an unavailable read-back. */
   mismatch?: boolean;
@@ -145,14 +147,21 @@ export interface AgentRunSnapshot {
   reason?: string;
 }
 
+/** A failed send does not undo an earlier configuration write. */
+export function affectsThreadSelection(snapshot: AgentRunSnapshot | null | undefined) {
+  return snapshot?.status === 'sent' || !!snapshot?.configureTarget;
+}
+
 /** A manual selection in T3 survives until the corresponding Orchestra setting changes. */
 export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null): AgentField[] {
   const last = previous?.requested;
   if (!last) return next.explicit;
   // Older boards only chose a model when creating a thread. Changing their shared defaults
   // must not turn an ordinary send into a configure call.
-  if (last.legacy && next.legacy) return [];
+  const retry = previous.status !== 'sent' && !!previous.configureTarget;
+  if (!retry && last.legacy && next.legacy) return [];
   return (['provider', 'model', 'effort'] as const).filter((field) =>
+    (retry && previous.changes?.includes(field)) ||
     next[field] !== last[field] || next.sources[field] !== last.sources[field] ||
     next.explicit.includes(field) !== last.explicit.includes(field) ||
     (previous.mismatch && previous.sent?.[field] != null && previous.sent[field] !== previous.confirmed?.[field]),

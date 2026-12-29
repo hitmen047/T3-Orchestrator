@@ -134,6 +134,23 @@ function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
       if (link) buttons.push(<OpenInT3 key="t3" href={link} />);
       break;
     case 'failed':
+      if (!task.threadId) {
+        buttons.push(
+          <Button
+            key="settings"
+            size="xs"
+            variant="secondary"
+            onPointerDown={stop}
+            onClick={(e) => {
+              stop(e);
+              openTask(task, 'overview');
+            }}
+          >
+            Check settings
+          </Button>,
+        );
+        break;
+      }
       buttons.push(
         <Button
           key="resume"

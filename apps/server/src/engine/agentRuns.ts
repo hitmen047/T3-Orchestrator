@@ -1,6 +1,6 @@
 // Capture the request in the run transaction. Subsequent I/O uses that snapshot, never live board fields.
 import {
-  checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, subagentIssue, threadStatusGroup,
+  affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, subagentIssue, threadStatusGroup,
   type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
 } from '@t3-orchestra/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -26,20 +26,24 @@ function executorPrompt(prompt: string, s: ResolvedSubagents): string {
   return `Subagents (advisory): ${request}\n\n${prompt}`;
 }
 
+function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
+  const history = tx.select({ agentRun: runs.agentRun }).from(runs)
+    .where(and(eq(runs.threadId, threadId), eq(runs.taskId, taskId), eq(runs.threadRole, 'task')))
+    .orderBy(desc(runs.startedAt), desc(sql`rowid`));
+  return history.all().find(({ agentRun }) => affectsThreadSelection(agentRun))?.agentRun;
+}
+
 export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   if (!row.taskId || row.external || (row.threadRole !== 'task' && row.threadRole !== 'review')) return;
   const board = tx.select().from(boards).where(eq(boards.id, row.boardId)).get()!;
   const task = tx.select().from(tasks).where(eq(tasks.id, row.taskId)).get()!;
   const requested = resolveAgentSettings(board, task, row.threadRole);
   const subagents = row.threadRole === 'task' ? resolveSubagents(board, task) : undefined;
-  const previous = row.threadId ? tx.select({ agentRun: runs.agentRun }).from(runs)
-    .where(and(eq(runs.threadId, row.threadId), eq(runs.taskId, task.id), eq(runs.threadRole, row.threadRole),
-      sql`json_extract(${runs.agentRun}, '$.status') = 'sent'`))
-    .orderBy(desc(runs.startedAt), desc(sql`rowid`)).limit(1).get()?.agentRun : null;
+  const previous = row.threadId ? previousSelection(tx, task.id, row.threadId) : null;
   const changes = row.threadId ? continuationChanges(requested, previous) : [];
   const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
-  const last = previous?.confirmed?.effortKey ? previous.confirmed : previous?.sent ?? previous?.previousEffort;
+  const last = previous?.confirmed?.effortKey ? previous.confirmed : previous?.sent ?? previous?.configureTarget ?? previous?.previousEffort;
   if (last?.effortKey) {
     row.agentRun.previousEffort = { provider: last.provider, model: last.model, effortKey: last.effortKey };
   }
@@ -120,6 +124,7 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     const target = nextThreadSelection(current, requested, changes!, catalog, snapshot.previousEffort);
     const key = reasoningKey(catalog, target);
     await idleThread(ctx, run);
+    recordAgentRun(ctx, run, { configureTarget: observedSelection(target, key) });
     const applied = await ctx.t3.configureThread(run.threadId!, target);
     verifySelection(target, applied);
     recordAgentRun(ctx, run, { sent: observedSelection(target, key), confirmed: observedSelection(applied, key) });

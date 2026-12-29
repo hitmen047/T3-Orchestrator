@@ -30,6 +30,7 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
       </p>
       <p>{action === 'continue' ? 'Saved defaults' : 'Requested'} · {selection(requested)}</p>
       {sent && <p>{status === 'sent' || action === 'configure' ? 'Passed to T3' : 'Attempted'} · {selection(sent)}</p>}
+      {snapshot.configureTarget && !confirmed && <p>Configuration unconfirmed · {selection(snapshot.configureTarget)}</p>}
       {action === 'start' && !requested.provider && !requested.model && status === 'sent' && (
         <p>Project default · no model flags</p>
       )}
