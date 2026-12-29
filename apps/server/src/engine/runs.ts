@@ -123,14 +123,15 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
       return;
     }
     if (run.launch && !run.threadId) {
+      let res;
       try {
-        const res = await ctx.t3.startThread({ ...run.launch, ...options, message: run.promptText });
-        await linkThread(ctx, run, res.threadId, res.runId ?? null, res.link ?? null);
+        res = await ctx.t3.startThread({ ...run.launch, ...options, message: run.promptText });
       } catch (err) {
         log.warn({ runId, err: errorMessage(err) }, 'thread start failed; looking for the marker');
         if (err instanceof T3CliError && err.unavailable) void ctx.health.check();
-        await recoverStart(ctx, run, err);
+        return await recoverStart(ctx, run, err);
       }
+      await linkThread(ctx, run, res.threadId, res.runId ?? null, res.link ?? null);
     } else if (run.threadId) {
       try {
         const res = await ctx.t3.send(run.threadId, run.promptText);
@@ -151,10 +152,17 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
 }
 
 /** Resolves a `starting` run left by a crash or an outage (boot + every reconcile tick). */
-export async function recoverStartingRun(ctx: EngineContext, run: RunRow): Promise<void> {
-  if (launching.has(run.id)) return;
+export async function recoverStartingRun(ctx: EngineContext, pending: RunRow): Promise<void> {
+  if (launching.has(pending.id)) return;
+  // An earlier lookup in this same pass can have yielded while another launch finished.
+  const run = getRun(ctx, pending.id);
+  if (run.status !== 'starting') return;
   launching.add(run.id);
   try {
+    if (run.agentRun?.action === 'start' && run.threadId) {
+      await linkThread(ctx, run, run.threadId, run.t3RunId, run.threadLink);
+      return;
+    }
     const state = run.agentRun?.status;
     if (state === 'prepared' || state === 'blocked' || (state === 'requested' && run.threadId)) {
       const reason = run.agentRun?.reason ?? 'Interrupted before delivery. Check the thread settings in T3 before trying again.';
@@ -240,6 +248,11 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
 }
 
 async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3RunId: string | null, link: string | null) {
+  // Keep the acknowledgement durable while show / configure --json is in flight. On restart
+  // we can finish linking by ID even if the user has already changed the thread's title.
+  if (run.agentRun && !run.threadId) {
+    ctx.db.update(runs).set({ threadId, t3RunId, threadLink: link }).where(eq(runs.id, run.id)).run();
+  }
   let detail: ThreadDetail | null = null;
   try {
     detail = (await ctx.t3.show(threadId, { messages: 1 })).thread;
@@ -248,17 +261,13 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
   }
   await confirmStart(ctx, run, threadId, detail);
   const threadLink = detail?.link ?? link;
-  ctx.db
-    .update(runs)
-    .set({ threadId, status: 'active', error: null, threadLink, startItemCount: detail?.itemCount ?? null, t3RunId: t3RunId ?? detail?.latestRunId ?? null })
-    .where(eq(runs.id, run.id))
-    .run();
-  if (detail) recordBoardFacts(ctx, run.boardId, detail);
-
-  if (run.threadRole === 'task' && run.taskId) {
-    ctx.db
-      .update(tasks)
-      .set({
+  ctx.db.transaction((tx) => {
+    tx.update(runs)
+      .set({ threadId, status: 'active', error: null, threadLink, startItemCount: detail?.itemCount ?? null, t3RunId: t3RunId ?? detail?.latestRunId ?? null })
+      .where(eq(runs.id, run.id))
+      .run();
+    if (run.threadRole === 'task' && run.taskId) {
+      tx.update(tasks).set({
         threadId,
         threadLink,
         worktreePath: detail?.worktreePath ?? null,
@@ -268,12 +277,13 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
         lastActivityAt: detail?.updatedAt ?? nowIso(),
         lastT3RunId: detail?.latestRunId ?? t3RunId,
         updatedAt: nowIso(),
-      })
-      .where(eq(tasks.id, run.taskId))
-      .run();
-  } else if (run.threadRole === 'review' && run.taskId) {
-    ctx.db.update(tasks).set({ lastActivityAt: detail?.updatedAt ?? nowIso(), updatedAt: nowIso() }).where(eq(tasks.id, run.taskId)).run();
-  } else if (run.threadRole === 'plan' && run.planId) {
+      }).where(eq(tasks.id, run.taskId)).run();
+    } else if (run.threadRole === 'review' && run.taskId) {
+      tx.update(tasks).set({ lastActivityAt: detail?.updatedAt ?? nowIso(), updatedAt: nowIso() }).where(eq(tasks.id, run.taskId)).run();
+    }
+  });
+  if (detail) recordBoardFacts(ctx, run.boardId, detail);
+  if (run.threadRole === 'plan' && run.planId) {
     ctx.db.update(plans).set({ threadId, threadLink, updatedAt: nowIso() }).where(eq(plans.id, run.planId)).run();
     emitPlan(ctx, run.planId);
   } else if (run.threadRole === 'insight') {
@@ -312,8 +322,10 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
 }
 
 function markActive(ctx: EngineContext, run: RunRow, t3RunId: string | null) {
-  recordAgentRun(ctx, run, { status: 'sent' });
-  ctx.db.update(runs).set({ status: 'active', t3RunId, error: null }).where(eq(runs.id, run.id)).run();
+  ctx.db.update(runs).set({
+    status: 'active', t3RunId, error: null,
+    ...(run.agentRun && { agentRun: { ...run.agentRun, status: 'sent' as const } }),
+  }).where(eq(runs.id, run.id)).run();
   if (run.taskId) {
     ctx.db.update(tasks).set({ lastActivityAt: nowIso(), updatedAt: nowIso() }).where(eq(tasks.id, run.taskId)).run();
     emitTask(ctx, run.taskId);

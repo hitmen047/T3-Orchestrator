@@ -192,7 +192,7 @@ function DrawerBody({
     scrollRef.current?.scrollTo({ top: 0 });
   }, [task.id]);
 
-  const showComposer = task.stage === 'human_review' || task.stage === 'failed';
+  const showComposer = task.threadId && (task.stage === 'human_review' || task.stage === 'failed');
   const failedMsg = task.stage === 'failed' ? task.lastMessage : null;
   const openFindings = openFindingsText(task.findings, true);
 

@@ -213,13 +213,15 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
     }
 
     case 'failed':
-      primary.push(
+      if (task.threadId) primary.push(
         <ActionButton key="resume" task={task} action="resume" icon={<RotateCcw />} onClick={() => void run(task, 'resume')}>
           Resume
         </ActionButton>,
+      );
+      primary.push(
         <ActionButton
           key="fresh"
-          variant="secondary"
+          variant={task.threadId ? 'secondary' : 'default'}
           task={task}
           action="retry-fresh"
           icon={<RefreshCw />}

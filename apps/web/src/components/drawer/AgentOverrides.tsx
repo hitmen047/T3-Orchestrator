@@ -83,6 +83,7 @@ export function AgentOverrides({ task, board, edits }: {
           : task.activeRun ? 'Changes apply to future turns. The current run continues unchanged.'
           : task.stage === 'ready' && board.autoRun ? 'Auto-run can start this card with its last saved settings while you edit.'
           : task.stage === 'human_review' ? 'Save before Send, Request changes or re-running AI review.'
+          : task.stage === 'failed' && !task.threadId ? 'No linked thread. Check T3, save the selection and choose Retry fresh.'
           : task.stage === 'failed' ? 'Save before Resume, Send or Retry fresh.'
           : 'Save before Start or moving the task to Ready.'}
       </p>

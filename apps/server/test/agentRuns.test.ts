@@ -3,11 +3,11 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDER_DEFAULT, type AgentSettings } from '@t3-orchestra/shared';
-import { runs } from '../src/db/schema.ts';
+import { runs, tasks } from '../src/db/schema.ts';
 import { taskDetailView } from '../src/db/views.ts';
 import { runAction } from '../src/engine/actions.ts';
 import { patchBoard } from '../src/engine/boards.ts';
-import { insertRun, launchRun, modelFor } from '../src/engine/runs.ts';
+import { insertRun, launchRun, modelFor, recoverStartingRun } from '../src/engine/runs.ts';
 import { applyTransition } from '../src/engine/transitions.ts';
 import { patchTask } from '../src/engine/tasks.ts';
 import { T3CliError, type StartThreadOptions } from '../src/t3/T3Client.ts';
@@ -361,5 +361,41 @@ describe('failures and recovery', () => {
     expect(calls('send')).toHaveLength(0);
     expect(h.task(task.id).stage).toBe('failed');
     expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ status: 'blocked', requested: { effort: 'low' } });
+  });
+
+  it('persists the acknowledged ID before readback and recovers by ID even after a rename', async () => {
+    h = await setup({ board: { aiReview: false, agentSettings: executor } });
+    const task = h.newTask({ title });
+    let release!: () => void;
+    let entered!: () => void;
+    const reading = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const read = h.fake.show.bind(h.fake);
+    vi.spyOn(h.fake, 'show').mockImplementationOnce(async (...args) => {
+      entered();
+      await gate;
+      return read(...args);
+    });
+    const start = runAction(h.ctx, task.id, 'start', {});
+    await reading;
+    const pending = h.openRun(task.id)!;
+    release();
+    await start;
+    expect(pending.status).toBe('starting');
+    expect(pending.threadId).toBe(h.task(task.id).threadId);
+    expect(pending.agentRun?.status).toBe('sending');
+    const id = pending.threadId!;
+    h.fake.get(id).detail.title = 'Renamed by hand';
+    // Recreate the two rows as they were before the read returned, then replay a stale lookup.
+    h.db.update(runs).set(pending).where(eq(runs.id, pending.id)).run();
+    h.db.update(tasks).set({ threadId: null, threadLink: null, worktreePath: null }).where(eq(tasks.id, task.id)).run();
+    await patchBoard(h.ctx, h.board.id, { agentSettings: { executorEffort: 'low' } });
+    await h.tick();
+    await recoverStartingRun(h.ctx, pending);
+    expect(h.task(task.id)).toMatchObject({ threadId: id, worktreePath: h.fake.get(id).detail.worktreePath });
+    expect(h.openRun(task.id)!.agentRun).toMatchObject({ status: 'sent', confirmed: { effort: 'high' } });
+    expect(calls('start')).toHaveLength(1);
+    expect(calls('selection')).toHaveLength(2);
+    expect(calls('send')).toHaveLength(0);
   });
 });
