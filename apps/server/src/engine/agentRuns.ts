@@ -53,17 +53,24 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   if (row.launch) row.launch = { ...row.launch, provider: requested.provider, model: requested.model };
   if (row.launch && row.marker && guardedSend(row)) {
     // A late response to an earlier attempt must not be linked to a new Retry fresh.
-    const suffix = ' ' + row.id.slice(0, 8);
-    row.marker += suffix;
-    row.launch.title += suffix;
+    // The Windows cmd fallback makes T3 derive an 80-character title from the first line.
+    const title = row.launch.title.replace(/\s+/g, ' ').trim();
+    const label = title.endsWith(row.marker) ? title.slice(0, -row.marker.length).trimEnd() : title;
+    row.marker += ' ' + row.id.slice(0, 8);
+    const space = 79 - row.marker.length - 1;
+    const short = label.length <= space ? label : label.slice(0, space - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+    row.launch.title = short + ' ' + row.marker;
   }
   if (subagents) row.promptText = executorPrompt(row.promptText, subagents);
 }
 
-export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>) {
+export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>, acceptedId?: string) {
   if (!run.agentRun) return;
   run.agentRun = { ...run.agentRun, ...patch };
-  ctx.db.update(runs).set({ agentRun: run.agentRun }).where(eq(runs.id, run.id)).run();
+  if (acceptedId) run.t3RunId = acceptedId;
+  ctx.db.update(runs).set({
+    agentRun: run.agentRun, ...(acceptedId && { t3RunId: acceptedId }),
+  }).where(eq(runs.id, run.id)).run();
 }
 
 /** A user can edit overrides while a send is pending. Clear only the acknowledged reset. */
@@ -176,6 +183,28 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
   }
   recordAgentRun(ctx, run, { status: 'sending' });
   return {};
+}
+
+/** The selection may change between enqueue and execution. Never attribute the old read to the new turn. */
+export async function confirmDelayedSend(ctx: EngineContext, run: RunRow, detail: ThreadDetail) {
+  const expected = run.agentRun?.confirmed ?? run.agentRun?.sent;
+  if (!expected) return;
+  let confirmed = observedPair(detail);
+  if (expected.effort !== undefined) {
+    try {
+      confirmed = observedSelection(await ctx.t3.threadSelection(detail.threadId), expected.effortKey);
+    } catch {
+      // A pair from show cannot confirm that a previous effort is still set or cleared.
+    }
+  }
+  const unknown = !confirmed || (expected.effort !== undefined && confirmed.effort === undefined);
+  const mismatch = confirmed && (expected.provider !== confirmed.provider || expected.model !== confirmed.model ||
+    (expected.effort !== undefined && confirmed.effort !== undefined && expected.effort !== confirmed.effort));
+  recordAgentRun(ctx, run, {
+    confirmed,
+    ...(mismatch ? { mismatch: true, reason: 'The selection changed while waiting for the T3 turn. Check the thread before continuing.' }
+      : unknown ? { interleaved: true, reason: 'Could not verify the settings when the delayed turn started. Check the thread in T3.' } : {}),
+  });
 }
 
 /** A read after a new thread starts is evidence only. Losing it must never trigger a second launch. */

@@ -413,6 +413,26 @@ describe('failures and recovery', () => {
     expect(calls('start')).toHaveLength(2);
   });
 
+  it('recovers long multiline executor and review titles clipped to the first 80 characters', async () => {
+    h = await setup({ board: { agentSettings: { ...executor, ...reviewer } } });
+    const task = h.newTask({ title: 'Длинная строка\n' + 'Поворот 🐍 '.repeat(9) });
+    const list = h.fake.list.bind(h.fake);
+    vi.spyOn(h.fake, 'list').mockImplementation(async (project) =>
+      (await list(project)).map((t) => ({ ...t, title: t.title.split('\n')[0]!.slice(0, 80) })));
+    h.fake.failNextStart = { afterCreate: true };
+    await runAction(h.ctx, task.id, 'start', {});
+    h.fake.failNextStart = { afterCreate: true };
+    await h.finish(task.id, implDone());
+    expect(h.openRun(task.id)?.threadRole).toBe('review');
+    await h.finish(task.id, reviewPass());
+    expect(calls('start')).toHaveLength(2);
+    for (const r of h.runsOf(task.id)) {
+      expect(r.launch?.title).toContain(r.marker);
+      expect(r.launch?.title.length).toBeLessThan(80);
+      expect(r.launch?.title).not.toContain('\n');
+    }
+  });
+
   it('recovers a timed-out first launch and send exactly once and detects a different manual turn', async () => {
     h = await setup({ board: { aiReview: false, agentSettings: executor } });
     const task = h.newTask({ title });
@@ -469,6 +489,36 @@ describe('failures and recovery', () => {
     expect(h.openRun(task.id)?.t3RunId).toBe(h.fake.get(task.threadId!).detail.latestRunId);
     await h.finish(task.id, implDone('our changes done'));
     expect(h.task(task.id).lastSummary).toBe('our changes done');
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it.each(['account', 'effort', 'unchanged'])('tracks a queued ID across restart even with identical messages and checks %s on dequeue', async (change) => {
+    const task = await humanReview();
+    const id = task.threadId!;
+    const send = h.fake.send.bind(h.fake);
+    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (threadId, text) => {
+      h.fake.externalRun(threadId, text);
+      return send(threadId, text);
+    });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'exactly the same prompt' });
+    const queued = h.openRun(task.id)!;
+    expect(queued.status).toBe('starting');
+    expect(queued.t3RunId).toMatch(/:ordinal:3$/);
+    h.db.update(runs).set({ startedAt: new Date(Date.now() - 600_000).toISOString() }).where(eq(runs.id, queued.id)).run();
+    await recoverStartingRun(h.ctx, queued);
+    expect(h.openRun(task.id)?.status).toBe('starting');
+    const thread = h.fake.get(id);
+    if (change === 'account') thread.detail.providerInstanceId = 'codex-work';
+    if (change === 'effort') thread.options = [{ id: 'reasoningEffort', value: 'low' }];
+    h.fake.finishRun(id, implDone('result of the other turn'));
+    await recoverStartingRun(h.ctx, queued);
+    expect(h.openRun(task.id)).toMatchObject({ status: 'active', t3RunId: thread.detail.latestRunId });
+    await h.finish(task.id, implDone('our result'));
+    if (change === 'unchanged') expect(h.task(task.id)).toMatchObject({ stage: 'human_review', lastSummary: 'our result' });
+    else {
+      expect(h.task(task.id)).toMatchObject({ stage: 'failed', lastMessage: expect.stringContaining('selection changed') });
+      expect(h.runsOf(task.id).find((r) => r.id === queued.id)?.agentRun?.mismatch).toBe(true);
+    }
     expect(calls('send')).toHaveLength(1);
   });
 

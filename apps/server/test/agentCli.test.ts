@@ -34,6 +34,8 @@ it('rejects ambiguous option data and detects a failed reset', () => {
   expect(() => verifySelection({ ...parsed, options: [parsed.options[1]!] }, parsed)).toThrow(/confirm/);
   expect(() => selectionArgs({ ...parsed, provider: '--wait' })).toThrow();
   expect(() => selectionArgs({ ...parsed, options: [{ id: '--env', value: 'x' }] })).toThrow();
+  expect(() => selectionArgs({ ...parsed, options: [{ id: 'mode', value: 'false' }] })).toThrow(/type/);
+  expect(selectionArgs({ ...parsed, options: [{ id: 'fastMode', value: false }] })).toContain('fastMode=false');
   expect(() => observedSelection({ ...parsed, options: [...parsed.options, { id: 'reasoningEffort', value: 'low' }] })).toThrow(/ambiguous/);
   expect(() => parseThreadSelection({ ...wire, options: [{ id: 'a', value: 'x' }, { id: 'a', value: 'y' }] })).toThrow();
   const cmd: Launcher = { kind: 'cmd', command: 'cmd.exe', prefixArgs: [], cliPath: 'C:\\Путь со знаком\\t3.cmd', env: {} };
@@ -65,7 +67,7 @@ if (args.includes('--provider')) {
   const options = args.flatMap((flag, i) => {
     if (flag !== '--option') return [];
     const [id, value] = args[i+1].split('=');
-    return [{ id, value }];
+    return [{ id, value: value === 'true' ? true : value === 'false' ? false : value }];
   });
   if (!fs.existsSync(file('stuck'))) fs.writeFileSync(file('selection'), JSON.stringify({ instanceId: arg('--provider'), model: arg('--model'), options }));
 }

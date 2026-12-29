@@ -183,8 +183,10 @@ export class FakeT3Client implements T3Client {
     if (fail && !fail.afterSend) throw new T3CliError({ message: 'fake send failed', code: 1 });
     const busy = ['preparing', 'queued', 'starting', 'running', 'waiting'].includes(t.detail.status);
     let runId: string | undefined;
-    if (busy) t.queue.push(message);
-    else runId = this.beginRun(t, message);
+    if (busy) {
+      t.queue.push(message);
+      runId = `run:thread:${threadId}:ordinal:${(t.detail.runCount ?? 0) + t.queue.length}`;
+    } else runId = this.beginRun(t, message);
     if (fail?.afterSend) throw new T3CliError({ message: 'fake send timed out', code: 'ETIMEDOUT', timedOut: true });
     return { runId, delivery: busy ? 'queued' : 'started' };
   }

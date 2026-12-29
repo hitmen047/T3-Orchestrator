@@ -75,6 +75,9 @@ export function observedSelection(selection: ThreadSelection, key?: string): Age
 
 export function selectionArgs(selection: ThreadSelection): string[] {
   const { provider, model, options } = parseThreadSelection({ ...selection, instanceId: selection.provider });
+  if (options.some((o) => o.value === 'true' || o.value === 'false')) {
+    throw new Error('The CLI would change the type of a saved thread option. Adjust the selection in T3 Code before sending.');
+  }
   return ['--provider', provider, '--model', model, ...options.flatMap((o) => ['--option', `${o.id}=${o.value}`])];
 }
 

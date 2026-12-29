@@ -31,7 +31,9 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
       <p>{action === 'continue' ? 'Saved defaults' : 'Requested'} · {selection(requested)}</p>
       {sent && <p>{status === 'sent' || action === 'configure' ? 'Passed to T3' : 'Attempted'} · {selection(sent)}</p>}
       {snapshot.configureTarget && !confirmed && <p>Configuration unconfirmed · {selection(snapshot.configureTarget)}</p>}
-      {snapshot.delivery && status === 'sending' && <p>Waiting for T3 to identify the turn. Do not resend.</p>}
+      {snapshot.delivery && status === 'sending' && (
+        <p>{snapshot.delivery === 'queued' ? 'Queued in T3. Waiting for the turn to start.' : 'Waiting for T3 to identify the turn.'} Do not resend.</p>
+      )}
       {action === 'start' && !requested.provider && !requested.model && status === 'sent' && (
         <p>Project default · no model flags</p>
       )}

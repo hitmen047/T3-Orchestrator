@@ -6,7 +6,7 @@
 //   3. call T3 (start or send),
 //   4. link the thread / mark the run active, or recover (marker lookup / latestRunId check).
 // A crash between 2 and 4 leaves a `starting` run that recoverStartingRun() resolves on boot.
-import { ImplementResult, resolveAgentSettings, runOrdinal, type RunKind, type TaskEvent, type ThreadRole } from '@t3-orchestra/shared';
+import { ImplementResult, isFinishedGroup, resolveAgentSettings, runOrdinal, threadStatusGroup, type RunKind, type TaskEvent, type ThreadRole } from '@t3-orchestra/shared';
 import { and, asc, eq, ne } from 'drizzle-orm';
 import {
   boards,
@@ -36,7 +36,7 @@ import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsi
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
-import { acknowledgeAgentReset, captureAgentRun, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
+import { acknowledgeAgentReset, captureAgentRun, confirmDelayedSend, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
 
 const log = childLog('runs');
 
@@ -138,7 +138,8 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
         if (guardedSend(run) && (res.delivery === 'answered' || res.delivery === 'queued' ||
           !res.runId || res.runId === run.baselineRunId || (res.delivery && res.delivery !== 'started'))) {
           const delivery = res.delivery === 'answered' || res.delivery === 'queued' ? res.delivery : 'unconfirmed';
-          recordAgentRun(ctx, run, { delivery });
+          const acceptedId = delivery === 'queued' && res.runId !== run.baselineRunId ? res.runId : undefined;
+          recordAgentRun(ctx, run, { delivery }, acceptedId);
           if (delivery === 'answered') {
             failRunStart(ctx, run, 'T3 used the message to answer a pending question. Check the thread before continuing.');
             return;
@@ -229,6 +230,25 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
   try {
     const protectedSend = guardedSend(run);
     const { thread, messages } = await ctx.t3.show(run.threadId!, { messages: protectedSend ? 50 : 1 });
+    if (protectedSend && run.agentRun?.delivery === 'queued' && run.t3RunId) {
+      // T3 allocates the queued run ID before its user turn appears. A different turn can
+      // take arbitrarily long and may even have the very same text.
+      const accepted = messages.find((m) => m.runId === run.t3RunId && m.role === 'user');
+      const ended = isFinishedGroup(threadStatusGroup(thread));
+      if (!accepted && !ended) return;
+      if (!accepted && thread.latestRunId !== run.t3RunId) {
+        if (Date.now() - Date.parse(run.startedAt) < 120_000) return;
+        failRunStart(ctx, run, 'The accepted queued turn is no longer visible. Check the T3 thread before retrying.');
+        return;
+      }
+      if (thread.status === 'queued' || (thread.activeRunId && thread.activeRunId !== run.t3RunId && !isRunStarted(run, thread.activeRunId))) return;
+      await confirmDelayedSend(ctx, run, thread);
+      if (accepted && accepted.text.trim() !== run.promptText.trim()) {
+        recordAgentRun(ctx, run, { interleaved: true, reason: 'The queued message was edited in T3. Inspect the result before continuing.' });
+      }
+      markActive(ctx, run, run.t3RunId);
+      return;
+    }
     const own = messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' &&
       (!m.creationSource || m.creationSource === 'mcp') && m.text.trim() === run.promptText.trim());
     if (protectedSend && run.agentRun?.delivery && (!own || !thread.latestRunId || thread.latestRunId === run.baselineRunId)) {
@@ -244,6 +264,7 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
         return;
       }
       log.info({ runId: run.id }, 'send went through after all (latestRunId moved)');
+      if (protectedSend) await confirmDelayedSend(ctx, run, thread);
       markActive(ctx, run, thread.latestRunId);
       return;
     }
