@@ -5,6 +5,7 @@ import { boards, taskDeps, tasks, type TaskRow } from '../db/schema.ts';
 import { firstLine, newId, nowIso } from '../util.ts';
 import { addEvent, AppError, emitTask, getBoardOrThrow, getTaskOrThrow, type EngineContext } from './context.ts';
 import { checkMilestone } from './milestones.ts';
+import { taskAgentFields } from './agentEdits.ts';
 
 function blankTask(boardId: string, number: number, position: number): TaskRow {
   const now = nowIso();
@@ -100,9 +101,7 @@ export function createTask(ctx: EngineContext, boardId: string, body: CreateTask
       category: body.category,
       priority: body.priority,
       touches: body.touches,
-      providerOverride: body.providerOverride,
-      modelOverride: body.modelOverride,
-      skipAiReview: body.skipAiReview,
+      ...taskAgentFields(undefined, body),
       milestoneId: body.milestoneId,
       ...extra,
     };
@@ -178,6 +177,12 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
 
   const { dependsOn, ...fields } = body;
   const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<TaskRow>;
+  if (body.agentSettings !== undefined || body.providerOverride !== undefined || body.modelOverride !== undefined || body.skipAiReview !== undefined) {
+    const synced = taskAgentFields(task, body);
+    for (const k of ['providerOverride', 'modelOverride', 'skipAiReview', 'agentSettings'] as const) {
+      if (body[k] !== undefined || JSON.stringify(task[k]) !== JSON.stringify(synced[k])) Object.assign(set, { [k]: synced[k] });
+    }
+  }
   let unpinned: string[] = [];
   ctx.db.transaction((tx) => {
     if (body.runNext) {

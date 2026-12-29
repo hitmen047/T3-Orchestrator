@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DEFAULT_BOARD_SETTINGS, type CreateBoardBody, type PatchBoardBody, type ProjectValidation } from '@t3-orchestra/shared';
+import { DEFAULT_BOARD_SETTINGS, mergeAgentSettings, type CreateBoardBody, type PatchBoardBody, type ProjectValidation } from '@t3-orchestra/shared';
 import { eq, isNull } from 'drizzle-orm';
 import { boards, events, milestones, planSpecRounds, planVersions, plans, reviewFindings, runs, taskDeps, tasks, type BoardRow } from '../db/schema.ts';
 import { boardView } from '../db/views.ts';
@@ -11,6 +11,7 @@ import { countFiles, protectedFolder } from '../project-setup/folders.ts';
 import { errorMessage, newId, nowIso, slugify } from '../util.ts';
 import { addEvent, AppError, emitBoard, getBoardOrThrow, type EngineContext } from './context.ts';
 import { historyThreads } from './imports.ts';
+import { validateBoardEdit } from './agentEdits.ts';
 
 export async function validateProject(ctx: EngineContext, projectPath: string, baseBranch?: string | null): Promise<ProjectValidation> {
   const v: ProjectValidation = {
@@ -99,6 +100,7 @@ function uniqueShort(ctx: EngineContext): string {
 export async function createBoard(ctx: EngineContext, body: CreateBoardBody): Promise<BoardRow> {
   const v = await validateProject(ctx, body.projectPath, body.baseBranch);
   if (!v.ok || !v.toplevel || !v.baseBranch) throw new AppError('VALIDATION', v.errors.join(' ') || 'Invalid project', 400, v);
+  await validateBoardEdit(ctx, null, body);
   const defaults = { ...DEFAULT_BOARD_SETTINGS, ...ctx.settings.get().boardDefaults };
   const now = nowIso();
   const { name, projectPath: _p, baseBranch: _b, importFromT3: _i, ...settings } = body;
@@ -118,9 +120,9 @@ export async function createBoard(ctx: EngineContext, body: CreateBoardBody): Pr
     securityAutoScan: false,
     contextAutoBuild: true,
     contextInPrompts: true,
-    agentSettings: null,
     ...defaults,
     ...stripUndefined(settings),
+    agentSettings: mergeAgentSettings(defaults.agentSettings, settings.agentSettings),
     nextTaskNumber: 1,
     nextPlanNumber: 1,
     nextMilestoneNumber: 1,
@@ -145,6 +147,10 @@ export async function patchBoard(ctx: EngineContext, id: string, body: PatchBoar
   const set = stripUndefined(body);
   if (set.baseBranch && set.baseBranch !== board.baseBranch && !(await git.refExists(board.projectPath, set.baseBranch))) {
     throw new AppError('VALIDATION', `Base branch "${set.baseBranch}" does not exist.`);
+  }
+  if (body.agentSettings !== undefined) {
+    await validateBoardEdit(ctx, id, body);
+    set.agentSettings = mergeAgentSettings(getBoardOrThrow(ctx, id).agentSettings, body.agentSettings);
   }
   ctx.db.update(boards).set({ ...set, updatedAt: nowIso() }).where(eq(boards.id, id)).run();
   addEvent(ctx.db, { boardId: id, type: 'board_updated', payload: { fields: Object.keys(set) } });

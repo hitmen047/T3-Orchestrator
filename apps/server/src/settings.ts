@@ -1,5 +1,5 @@
 // Global settings, stored as one JSON value per top-level key in the `settings` table.
-import { AppSettings, DEFAULT_APP_SETTINGS, type PatchSettings } from '@t3-orchestra/shared';
+import { AppSettings, DEFAULT_APP_SETTINGS, mergeAgentSettings, type BoardSettings, type PatchSettings } from '@t3-orchestra/shared';
 import { eq } from 'drizzle-orm';
 import type { Db } from './db/client.ts';
 import { settings } from './db/schema.ts';
@@ -18,7 +18,10 @@ export class SettingsStore {
       ...DEFAULT_APP_SETTINGS,
       ...stored,
       notifications: { ...DEFAULT_APP_SETTINGS.notifications, ...(stored.notifications ?? {}) },
-      boardDefaults: { ...DEFAULT_APP_SETTINGS.boardDefaults, ...(stored.boardDefaults ?? {}) },
+      boardDefaults: {
+        ...DEFAULT_APP_SETTINGS.boardDefaults, ...stored.boardDefaults,
+        agentSettings: mergeAgentSettings(null, stored.boardDefaults?.agentSettings),
+      },
     };
     const parsed = AppSettings.safeParse(merged);
     this.cache = parsed.success ? parsed.data : DEFAULT_APP_SETTINGS;
@@ -31,12 +34,22 @@ export class SettingsStore {
       ...cur,
       ...p,
       notifications: { ...cur.notifications, ...(p.notifications ?? {}) },
-      boardDefaults: { ...cur.boardDefaults, ...(p.boardDefaults ?? {}) },
+      boardDefaults: {
+        ...cur.boardDefaults, ...p.boardDefaults,
+        agentSettings: mergeAgentSettings(cur.boardDefaults.agentSettings, p.boardDefaults?.agentSettings),
+      },
     });
     this.db.transaction((tx) => {
       for (const key of Object.keys(p) as Array<keyof AppSettings>) {
-        const value = next[key];
         const existing = tx.select().from(settings).where(eq(settings.key, key)).get();
+        let value = next[key];
+        // Zod strips unknown fields from the response. Keep them in the stored preference object.
+        if (key === 'boardDefaults') {
+          const old = existing?.value as Partial<BoardSettings> | undefined;
+          value = { ...old, ...next.boardDefaults, agentSettings: mergeAgentSettings(old?.agentSettings, p.boardDefaults?.agentSettings) };
+        } else if (key === 'notifications') {
+          value = { ...(existing?.value as object), ...next.notifications };
+        }
         if (existing) tx.update(settings).set({ value }).where(eq(settings.key, key)).run();
         else tx.insert(settings).values({ key, value }).run();
       }

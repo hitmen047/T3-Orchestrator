@@ -70,6 +70,7 @@ import {
   taskView,
 } from '../db/views.ts';
 import { runAction } from '../engine/actions.ts';
+import { validateBoardEdit, validateTaskEdit } from '../engine/agentEdits.ts';
 import { addProjectToT3, archiveBoard, createBoard, exportBoard, listBoards, patchBoard, validateProject } from '../engine/boards.ts';
 import { AppError, getTaskOrThrow, viewCtx } from '../engine/context.ts';
 import { DESIGN_FILE_TYPES, designFilePath, designRoundViews } from '../engine/designs.ts';
@@ -198,6 +199,7 @@ export function createApp(o: AppOptions): Hono {
   app.get('/api/settings', (c) => c.json(ctx.settings.get()));
   app.patch('/api/settings', async (c) => {
     const p = await body(c, PatchSettings);
+    if (p.boardDefaults) await validateBoardEdit(ctx, null, p.boardDefaults);
     const next = ctx.settings.patch(p);
     if (p.t3CliPath !== undefined && ctx.t3 instanceof CliT3Client) {
       ctx.t3.resetLauncher();
@@ -225,9 +227,9 @@ export function createApp(o: AppOptions): Hono {
   });
   app.get('/api/t3/models', async (c) => {
     try {
-      return c.json(await ctx.t3.modelCatalog());
+      return c.json(await ctx.t3.modelCatalog(c.req.query('refresh') === '1'));
     } catch (err) {
-      throw new AppError('T3_UNAVAILABLE', `could not read T3's providers: ${err instanceof Error ? err.message : String(err)}`, 503);
+      throw new AppError('T3_UNAVAILABLE', 'Could not read the T3 catalog. Check the connection and refresh.', 503);
     }
   });
   app.get('/api/t3/projects', async (c) => {
@@ -552,7 +554,9 @@ export function createApp(o: AppOptions): Hono {
   });
   app.post('/api/boards/:id/tasks', async (c) => {
     const b = boardOr404(c.req.param('id'));
-    const row = createTask(ctx, b.id, await body(c, CreateTaskBody));
+    const input = await body(c, CreateTaskBody);
+    await validateTaskEdit(ctx, { boardId: b.id }, input);
+    const row = createTask(ctx, b.id, input);
     return c.json(taskView(ctx.db, row.id, vc()), 201);
   });
   app.get('/api/tasks/:id', (c) => {
@@ -591,7 +595,9 @@ export function createApp(o: AppOptions): Hono {
     return c.body(fs.readFileSync(file));
   });
   app.patch('/api/tasks/:id', async (c) => {
-    const row = patchTask(ctx, c.req.param('id'), await body(c, PatchTaskBody));
+    const input = await body(c, PatchTaskBody);
+    await validateTaskEdit(ctx, { taskId: c.req.param('id') }, input);
+    const row = patchTask(ctx, c.req.param('id'), input);
     return c.json(taskView(ctx.db, row.id, vc()));
   });
   app.post('/api/tasks/:id/actions/:action', async (c) => {
