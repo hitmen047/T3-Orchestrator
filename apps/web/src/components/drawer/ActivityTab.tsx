@@ -109,7 +109,7 @@ function RunItem({ run }: { run: RunView }) {
             {run.error}
           </p>
         )}
-        {(run.resultRaw || run.promptText) && (
+        {(run.resultRaw || run.promptText || !!run.instructionUpdates?.length) && (
           <div className="mt-2 flex flex-col gap-1.5">
             {run.resultRaw && (
               <Collapsible label="Full last message">
@@ -121,6 +121,11 @@ function RunItem({ run }: { run: RunView }) {
                 <RawBlock text={run.promptText} />
               </Collapsible>
             )}
+            {run.instructionUpdates?.map((update, i) => (
+              <Collapsible key={update.id} label={`${update.target === 'review' ? 'Reviewer' : 'Task'} update ${i + 1}`}>
+                <RawBlock text={update.text} />
+              </Collapsible>
+            ))}
           </div>
         )}
       </div>

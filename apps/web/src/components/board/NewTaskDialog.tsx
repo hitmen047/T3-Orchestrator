@@ -1,6 +1,7 @@
 import {
   CATEGORIES,
   COMPLEXITIES,
+  MAX_INSTRUCTIONS_LENGTH,
   PRIORITIES,
   mergeAgentSettings,
   type AgentSettings,
@@ -53,6 +54,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [criteria, setCriteria] = useState('');
+  const [reviewInstructions, setReviewInstructions] = useState('');
   const [deps, setDeps] = useState<string[]>([]);
   const [complexity, setComplexity] = useState<Complexity>('medium');
   const [category, setCategory] = useState<Category>('feature');
@@ -76,6 +78,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         title: title.trim(),
         description,
         acceptanceCriteria: splitLines(criteria),
+        reviewInstructions: reviewInstructions.trim(),
         dependsOn: deps,
         complexity,
         category,
@@ -134,6 +137,17 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
           value={criteria}
           onChange={(e) => setCriteria(e.target.value)}
           placeholder={'Callback route exchanges the code for a token\nTests cover the error path'}
+        />
+      </Field>
+
+      <Field label="AI reviewer instructions (optional)" hint="Only the reviewer sees these notes. They apply to every review of this task." htmlFor="nt-review">
+        <Textarea
+          id="nt-review"
+          rows={2}
+          maxLength={MAX_INSTRUCTIONS_LENGTH}
+          value={reviewInstructions}
+          onChange={(e) => setReviewInstructions(e.target.value)}
+          placeholder="What should the reviewer focus on or accept?"
         />
       </Field>
 

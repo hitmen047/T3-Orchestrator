@@ -21,6 +21,9 @@ export type TaskEvent =
   | { type: 'review.changes'; roundsLeft: boolean }
   | { type: 'review.failed' }
   | { type: 'user.rerun_review' }
+  /** A live correction that needs a new turn before the workflow can advance. */
+  | { type: 'user.revise_task' }
+  | { type: 'user.revise_review'; skipReview?: boolean }
   | { type: 'user.request_changes' }
   | { type: 'user.send_message' }
   | { type: 'user.choose_design' }
@@ -89,6 +92,10 @@ export function resolveTransition(from: Stage, event: TaskEvent): TransitionTarg
       return allow(['ai_review'], 'human_review', 'review_failed');
     case 'user.rerun_review':
       return allow(['human_review'], 'ai_review');
+    case 'user.revise_task':
+      return allow(['implementing', 'ai_review'], 'implementing');
+    case 'user.revise_review':
+      return event.skipReview ? allow(['ai_review'], 'human_review', 'ai_review_skipped') : allow(['ai_review'], 'ai_review');
     case 'user.request_changes':
       return allow(['human_review'], 'implementing');
     case 'user.send_message':

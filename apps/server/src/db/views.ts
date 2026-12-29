@@ -154,7 +154,9 @@ function designSummariesFor(db: Db, taskIds: string[]): Map<string, DesignSummar
 
 function activeRunView(run: RunRow | undefined, task: TaskRow, background: string[]): ActiveRunView | null {
   if (!run) return null;
+  const update = run.instructionUpdates?.at(-1);
   return {
+    ...(update && { instructionUpdate: { target: update.target, state: update.state } }),
     id: run.id,
     kind: run.kind,
     round: run.round,
@@ -198,6 +200,9 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
       title: t.title,
       description: t.description,
       acceptanceCriteria: t.acceptanceCriteria,
+      taskInstructions: t.taskInstructions,
+      reviewInstructions: t.reviewInstructions,
+      instructionsVersion: t.instructionsVersion,
       category: t.category,
       complexity: t.complexity,
       priority: t.priority,
@@ -266,6 +271,7 @@ export function runView(r: RunRow): RunView {
     threadLink: r.threadLink,
     threadRole: r.threadRole,
     agentRun: r.agentRun,
+    ...(r.instructionUpdates && { instructionUpdates: r.instructionUpdates }),
     round: r.round,
     status: r.status,
     promptText: r.promptText,

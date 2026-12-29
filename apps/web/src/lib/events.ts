@@ -29,6 +29,8 @@ const TRANSITION_TEXT: Record<string, string> = {
   'review.changes': 'AI review requested changes',
   'review.failed': 'AI review failed',
   'user.rerun_review': 'AI review re-run',
+  'user.revise_task': 'sent the revised task back to the executor',
+  'user.revise_review': 'started a fresh review with the updated instructions',
   'user.request_changes': 'changes requested',
   'user.send_message': 'follow-up requested',
   'user.approve': 'approved',
@@ -47,6 +49,10 @@ const TYPE_TEXT: Record<string, string> = {
   task_created: 'task created',
   task_updated: 'task edited',
   task_edited: 'task edited',
+  instructions_queued: 'saved new instructions',
+  instructions_sent: 'submitted the update to the active turn',
+  instructions_deferred: 'saved the update for the next turn',
+  instructions_confirmed: 'agent confirmed the updated instructions',
   run_created: 'run created',
   thread_started: 'T3 thread started',
   thread_recovered: 'recovered the T3 thread after an unconfirmed start',
@@ -117,6 +123,8 @@ export function describeEvent(e: EventView): DescribedEvent {
     text = `${auto}approve: merge conflicted — merge aborted`;
   } else if (approved && (str(p.mergeSha) || p.strategy === 'local')) {
     text = `${auto}approved and merged into base`;
+  } else if (eventName === 'user.revise_review' && to === 'human_review') {
+    text = 'skipped the new review because AI review was disabled';
   } else if (eventName && TRANSITION_TEXT[eventName]) {
     text = TRANSITION_TEXT[eventName];
     if (to && !text.toLowerCase().includes(stageLabel(to).toLowerCase())) text += ` → ${stageLabel(to)}`;
@@ -132,6 +140,7 @@ export function describeEvent(e: EventView): DescribedEvent {
   if (actor && (actorKey === 'user' || actorKey === 'scheduler')) text += ` by ${actor}`;
 
   const details: string[] = [];
+  if (e.type.startsWith('instructions_')) details.push(p.target === 'review' ? 'AI reviewer' : 'executor');
   const reason = str(p.reason);
   if (reason && reason !== 'auto_approved') details.push(reason.replace(/_/g, ' ')); // the text already says it
   if (typeof p.score === 'number') {

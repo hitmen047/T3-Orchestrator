@@ -17,6 +17,8 @@ import type { PromptStore } from './prompts.ts';
 export interface EngineContext {
   db: Db;
   t3: T3Client;
+  /** Tasks inside the git merge command, after the last synchronous revision check. */
+  merging: Set<string>;
   bus: Bus;
   settings: SettingsStore;
   notifier: Notifier;

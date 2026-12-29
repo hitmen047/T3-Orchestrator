@@ -93,6 +93,8 @@ export interface T3Client {
   health(): Promise<T3Health>;
   startThread(o: StartThreadOptions): Promise<{ threadId: string; runId?: string; link?: string }>;
   send(threadId: string, message: string): Promise<SendResult>;
+  /** Request delivery to the active turn. Check show() afterwards as T3 can start a later turn. */
+  steer?(threadId: string, runId: string, messageId: string, text: string): Promise<void>;
   threadSelection(threadId: string): Promise<ThreadSelection>;
   configureThread(threadId: string, selection: ThreadSelection): Promise<ThreadSelection>;
   show(threadId: string, o?: { messages?: number }): Promise<{ thread: ThreadDetail; messages: ThreadMessage[] }>;

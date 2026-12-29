@@ -185,7 +185,16 @@ export interface DiffStat {
   files: number;
 }
 
+/** One complete replacement of the instructions relevant to an in-flight turn. */
+export interface InstructionUpdate {
+  id: string;
+  target: 'task' | 'review';
+  text: string;
+  state: 'pending' | 'sending' | 'sent' | 'deferred';
+}
+
 export interface ActiveRunView {
+  instructionUpdate?: Pick<InstructionUpdate, 'target' | 'state'>;
   id: string;
   kind: RunKind;
   round: number | null;
@@ -230,6 +239,11 @@ export interface TaskView {
   title: string;
   description: string;
   acceptanceCriteria: string[];
+  /** Shared with both the executor and reviewer. */
+  taskInstructions: string;
+  /** Only the reviewer receives these instructions. */
+  reviewInstructions: string;
+  instructionsVersion: number;
   category: Category;
   complexity: Complexity;
   priority: Priority;
@@ -387,6 +401,7 @@ export interface BoardIdeasView {
 
 export interface RunView {
   agentRun?: AgentRunSnapshot | null;
+  instructionUpdates?: InstructionUpdate[];
   id: string;
   kind: RunKind;
   threadId: string | null;

@@ -8,6 +8,7 @@ import { boards, runs, tasks, type RunRow, type TaskRow } from '../db/schema.ts'
 import { nextThreadSelection, observedSelection, verifySelection } from '../t3/agentOptions.ts';
 import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
+import { instructionPrefix } from './instructions.ts';
 
 const BACKGROUND_INSTRUCTION = [
   'Background mode (this turn only): The user is working in another application on the host.',
@@ -65,7 +66,8 @@ export function blockedMessage(ctx: EngineContext, task: TaskRow) {
   if (!last || last.agentRun?.status !== 'blocked' || !resumableMessage(last.kind)) return;
   // Keep the exact rendered template and findings. Rebuild only Orchestra's instructions on Resume.
   const prefix = promptPrefix(last.agentRun);
-  const message = last.promptText.startsWith(prefix) ? last.promptText.slice(prefix.length) : last.promptText;
+  const message = last.promptText.startsWith(prefix)
+    ? last.promptText.slice(prefix.length + (last.agentRun.taskBriefLength ?? 0)) : last.promptText;
   return { kind: last.kind, round: last.round, message, payload: { resumedRunId: last.id } };
 }
 
@@ -83,7 +85,8 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
   if (task.agentSettings?.backgroundMode === true) row.agentRun.backgroundMode = true;
   if (row.threadRole === 'review' && task.threadId &&
-      (guardedSend(row) || guardedSettings(previousSelection(tx, task.id, task.threadId)))) {
+      (task.instructionsVersion || task.reviewInstructions || task.taskInstructions ||
+        guardedSend(row) || guardedSettings(previousSelection(tx, task.id, task.threadId)))) {
     row.agentRun.reviewTarget = { threadId: task.threadId, runId: task.lastT3RunId };
   }
   if (pending) row.agentRun.resetId = pending.id;
@@ -103,7 +106,12 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
     const short = label.length <= space ? label : label.slice(0, space - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
     row.launch.title = short + ' ' + row.marker;
   }
-  row.promptText = promptPrefix(row.agentRun) + row.promptText;
+  // A resumed thread still remembers its original request. Include the current brief on
+  // follow-ups and fixes, even if the previous attempt to send a correction was blocked.
+  const brief = row.threadRole === 'task' && row.threadId && row.kind !== 'pr' && row.kind !== 'rebase'
+    ? instructionPrefix(task, 'task', task.taskBriefChanged) : '';
+  if (brief) row.agentRun.taskBriefLength = brief.length;
+  row.promptText = promptPrefix(row.agentRun) + brief + row.promptText;
 }
 
 export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>, acceptedId?: string) {
@@ -162,7 +170,12 @@ function guardedSettings(snapshot: RunRow['agentRun'] | undefined) {
 
 /** Unchanged legacy sends keep Orchestra's original queuing behavior. */
 export function guardedSend(run: RunRow) {
-  return guardedSettings(run.agentRun);
+  return !!run.agentRun?.taskBriefLength || guardedSettings(run.agentRun);
+}
+
+export function completedExecutor(task: TaskRow, thread: ThreadDetail) {
+  return thread.threadId === task.threadId && !!thread.latestRunId && !thread.activeRunId && !thread.archived &&
+    threadStatusGroup(thread) === 'finished_ok' && (!thread.branch || !task.branch || thread.branch === task.branch);
 }
 
 /** Refuse a stale verdict, including automatic fixes, after manual executor activity. */
@@ -170,8 +183,7 @@ export async function reviewedExecutor(ctx: EngineContext, task: TaskRow, target
   if (!target.runId || task.threadId !== target.threadId || task.lastT3RunId !== target.runId) return;
   const current = await ctx.t3.show(target.threadId, { messages: 1 }).catch(() => null);
   const thread = current?.thread;
-  if (!thread || thread.latestRunId !== target.runId || thread.activeRunId || thread.archived ||
-      threadStatusGroup(thread) !== 'finished_ok' || (thread.branch && task.branch && thread.branch !== task.branch)) return;
+  if (!thread || thread.latestRunId !== target.runId || !completedExecutor(task, thread)) return;
   return thread;
 }
 

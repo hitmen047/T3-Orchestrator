@@ -63,6 +63,7 @@ export const COLUMN_EMPTY_TEXT: Record<Exclude<Column, 'hidden'>, string> = {
 export const STAGE_REASON_LABELS: Record<StageReason, string> = {
   ai_passed: 'AI passed',
   ai_unresolved: 'AI findings unresolved',
+  instructions_changed: 'Instructions changed since review',
   review_failed: 'AI review failed',
   ai_review_skipped: 'AI review skipped',
   merge_conflict: 'Merge conflict',

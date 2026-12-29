@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import type { CreateTaskBody, PatchTaskBody, TaskView } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { applyTask } from './cache';
-import { api, errorMessage } from './client';
+import { api, errorMessage, isApiError } from './client';
 import { keys } from './keys';
 
 /** Every task on a board, discarded included (the board filters client-side). */
@@ -69,13 +69,16 @@ export function usePatchTask() {
     mutationFn: ({ task, patch }: TaskPatchRequest) => api.patchTask(task.id, patch),
     onMutate: async ({ task, patch }) => {
       await qc.cancelQueries({ queryKey: keys.tasks(task.boardId), exact: true });
-      // Role settings are sparse patches. Wait for the validated server view before enabling Start.
-      if (patch.agentSettings !== undefined) return;
+      // Settings are sparse and instruction edits can conflict. Only show the validated server view.
+      if (patch.agentSettings !== undefined || patch.expectedInstructionsVersion !== undefined) return;
       const optimistic = optimisticPatch(task, patch);
       applyTask(qc, optimistic);
       return { optimistic, task };
     },
-    onError: (err, { silent, task }, ctx) => {
+    onError: (err, { silent, task, patch }, ctx) => {
+      if (patch.expectedInstructionsVersion !== undefined && isApiError(err) && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: keys.tasks(task.boardId), exact: true });
+      }
       if (ctx) {
         // Roll back only if nothing newer (an SSE push) replaced the optimistic copy.
         const current = qc.getQueryData<TaskView[]>(keys.tasks(ctx.task.boardId))?.find((t) => t.id === ctx.task.id);

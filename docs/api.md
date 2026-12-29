@@ -88,7 +88,7 @@ observed values, and any mismatch or failure reason. `configureTarget` records a
 An explicit null effort means the selection has no reasoning option. A configuration can
 succeed before the message is blocked. A queued message waits for its allocated turn ID.
 An unconfirmed or interleaved turn cannot authorize automatic approval.
-When either the executor turn or its reviewer uses advanced controls, the reviewer can
+When either agent uses advanced controls or the card has revised instructions, the reviewer can
 also carry a `reviewTarget` with the executor thread and run IDs. A changed or unverifiable
 target returns the card to Human Review without an automatic fix or approval.
 
@@ -235,6 +235,26 @@ carries `details.cycle` (task ids, first = last).
 Reordering: `PATCH /api/tasks/:id { position }` (fractional; put it between neighbours).
 Moving Backlog↔Ready is the `move-to-ready` / `move-to-backlog` action (optionally followed by a
 position PATCH). Failed → Backlog is `move-to-backlog`.
+
+### Task and reviewer instructions
+
+`CreateTaskBody` and `PatchTaskBody` accept optional `taskInstructions` (shared with the executor and reviewer) and `reviewInstructions` (reviewer only). Both are trimmed strings up to 16,000 characters. An empty string clears the field. Omit fields you want to keep. The task view returns both strings and `instructionsVersion`, initially 0. Migration `0017_task_instructions` initializes existing cards with empty notes and preserves the original prompts.
+
+To edit the task use `PATCH /api/tasks/:id`. Send `expectedInstructionsVersion` from the most recent view to detect concurrent edits. A stale version returns HTTP 409 without applying any fields. A change to the title, description, acceptance criteria or either instruction increments the version once per PATCH. Repeating unchanged values schedules no work.
+
+```json
+{
+  "expectedInstructionsVersion": 2,
+  "reviewInstructions": "Accept CSV only, as agreed in T3. Check quoted commas."
+}
+```
+
+Task text remains editable until Done or Discarded. The server rejects changes to the shared task during PR or rebase turns and all instruction changes during the local merge command. Scheduling inputs keep their existing stage limits.
+
+- During implementation, shared edits go to the executor. Reviewer notes apply to the next review.
+- During AI review, reviewer-only edits go to the current reviewer. A shared edit supersedes the verdict and returns the task to the executor after the review. The next review reads both fields.
+- A successful PATCH confirms storage. `activeRun.instructionUpdate` reports the latest `target` (`task` or `review`) and `state` (`pending`, `sending`, `sent` or `deferred`). The detail view includes `runs[].instructionUpdates[]` with the update ID and the requirement text. Activity events distinguish submission from confirmation. No pending question is answered automatically.
+- An unconfirmed correction triggers a follow-up or fresh review before any verdict, automatic fix or approval can use the result. Failed or uncertain runs keep the saved instructions for recovery. Editing a completed AI verdict in Human Review clears the score and marks it `instructions_changed`. Use the normal actions to resume work or request another review.
 
 ## Insights
 

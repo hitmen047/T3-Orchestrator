@@ -15,6 +15,7 @@ export type Stage = (typeof STAGES)[number];
 export const HUMAN_REVIEW_REASONS = [
   'ai_passed',
   'ai_unresolved',
+  'instructions_changed',
   'review_failed',
   'ai_review_skipped',
   'merge_conflict',

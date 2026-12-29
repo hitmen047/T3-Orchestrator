@@ -28,7 +28,7 @@ import {
   type ThreadMessage,
   type ThreadSummary,
 } from './T3Client.ts';
-import { dispatchThreadCommands, getServerConfig, getShellSnapshot } from './T3Ws.ts';
+import { dispatchThreadCommands, getServerConfig, getShellSnapshot, steerActiveRun } from './T3Ws.ts';
 
 const log = childLog('t3cli');
 
@@ -241,6 +241,13 @@ export class CliT3Client implements T3Client {
       // Old responses may name the most recent turn on the thread, not necessarily our message.
       delivery: typeof json.delivery === 'string' ? json.delivery : typeof json.runId === 'string' ? undefined : 'unconfirmed',
     };
+  }
+
+  /** CLI send would queue a new turn or answer a pending question. Never retry this write. */
+  async steer(threadId: string, runId: string, messageId: string, text: string): Promise<void> {
+    return this.withSession(['orchestration:read', 'orchestration:operate'], (origin, token) =>
+      steerActiveRun({ origin, token, threadId, runId, messageId, text }),
+    );
   }
 
   async threadSelection(threadId: string): Promise<ThreadSelection> {

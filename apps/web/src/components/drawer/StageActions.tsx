@@ -192,7 +192,7 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
         icon: <Sparkles />,
         onSelect: () => void run(task, 'rerun-review'),
       };
-      if (expanded || task.stageReason === 'review_failed') {
+      if (expanded || task.stageReason === 'review_failed' || task.stageReason === 'instructions_changed') {
         primary.push(
           <ActionButton
             key="rerun"

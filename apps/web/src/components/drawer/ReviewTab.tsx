@@ -12,7 +12,7 @@ import { Skeleton, Spinner } from '@/components/ui/spinner';
 import { DiffStatText, openFindingsText, ReviewScore } from '@/components/tasks/StatusLine';
 import { reasonLabel, SEVERITY_STYLE } from '@/lib/stage';
 import { cn } from '@/lib/utils';
-import { SectionTitle } from './OverviewTab';
+import { SavedInstructions, SectionTitle } from './OverviewTab';
 import { Screenshots } from './Screenshots';
 import { StageActions } from './StageActions';
 
@@ -63,9 +63,11 @@ function GlanceSection({ task, detail }: { task: TaskView; detail: TaskDetailVie
   const facts = [
     task.diffStat && <DiffStatText key="diff" stat={task.diffStat} className="text-[11.5px]" />,
     result && result.testsRun.length > 0 && `${plural(result.testsRun.length, 'check')} run`,
-    task.stageReason === 'ai_review_skipped'
-      ? 'AI review skipped'
-      : task.reviewRound > 0 && (openFindings ? `${openFindings} open` : 'no open findings'),
+    task.stageReason !== 'instructions_changed' && task.stage !== 'ai_review' && (
+      task.stageReason === 'ai_review_skipped'
+        ? 'AI review skipped'
+        : task.reviewRound > 0 && (openFindings ? `${openFindings} open` : 'no open findings')
+    ),
     result && result.followUps.length > 0 && plural(result.followUps.length, 'follow-up'),
     shots.length > 0 && plural(shots.length, 'screenshot'),
   ].filter(Boolean);
@@ -280,23 +282,27 @@ function FindingsSection({ task, detail, run }: { task: TaskView; detail: TaskDe
     <section>
       <SectionTitle
         action={
-          task.stageReason && ['ai_passed', 'ai_unresolved', 'review_failed', 'ai_review_skipped'].includes(task.stageReason) ? (
+          task.stageReason && ['ai_passed', 'ai_unresolved', 'review_failed', 'ai_review_skipped', 'instructions_changed'].includes(task.stageReason) ? (
             <Badge
               variant={
                 task.stageReason === 'ai_passed' ? 'success' : task.stageReason === 'ai_review_skipped' ? 'default' : 'warning'
               }
             >
-              {reasonLabel(task.stageReason)}
+              {task.stageReason === 'instructions_changed' ? 'Before edits' : reasonLabel(task.stageReason)}
             </Badge>
           ) : undefined
         }
       >
-        AI findings
+        {task.stageReason === 'instructions_changed' ? 'Previous AI findings' : 'AI findings'}
       </SectionTitle>
-      {!reviewed ? (
+      {task.stage === 'ai_review' && !findings.length ? (
+        <p className="text-[13px] text-muted-foreground">AI review is in progress.</p>
+      ) : !reviewed ? (
         <p className="text-[13px] text-muted-foreground">No AI review yet.</p>
       ) : findings.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">The reviewer reported no findings.</p>
+        <p className="text-[13px] text-muted-foreground">
+          {task.stageReason === 'instructions_changed' ? 'The updated instructions have not been reviewed.' : 'The reviewer reported no findings.'}
+        </p>
       ) : (
         <>
           <div className="mb-2.5 flex flex-wrap items-center gap-1">
@@ -365,6 +371,7 @@ export function ReviewTab({
     <div className="flex flex-col gap-7">
       <DesignSection task={task} detail={detail} />
       <GlanceSection task={task} detail={detail} />
+      <SavedInstructions task={task} reviewOnly />
       <ResultSection task={task} detail={detail} />
       <FindingsSection task={task} detail={detail} run={run} />
       <section>

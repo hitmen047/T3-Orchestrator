@@ -204,6 +204,9 @@ export function StatusLine({ task, board, activeTasks, pauseAll }: Props) {
         case 'ai_unresolved':
           verdict = <span className="text-warning">⚠ {open || 'findings'} unresolved</span>;
           break;
+        case 'instructions_changed':
+          verdict = <span className="text-warning">{reasonLabel(task.stageReason)}</span>;
+          break;
         case 'review_failed':
           verdict = <span className="text-warning">⚠ AI review failed</span>;
           break;

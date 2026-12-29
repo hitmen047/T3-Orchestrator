@@ -35,6 +35,7 @@ import { Composer } from './Composer';
 import { OverviewTab } from './OverviewTab';
 import { ReviewTab } from './ReviewTab';
 import { StageActions } from './StageActions';
+import { InstructionActions, InstructionStatus } from './TaskInstructions';
 
 type Run = ReturnType<typeof useTaskActions>['run'];
 
@@ -245,7 +246,7 @@ function DrawerBody({
                   ? 'border-destructive/35 text-destructive'
                   : task.stageReason === 'ai_passed'
                     ? 'border-success/35 text-success'
-                    : task.stageReason === 'ai_unresolved' || task.stageReason === 'review_failed'
+                    : task.stageReason === 'ai_unresolved' || task.stageReason === 'review_failed' || task.stageReason === 'instructions_changed'
                       ? 'border-warning/35 text-warning'
                       : 'border-border text-muted-foreground',
               )}
@@ -354,21 +355,25 @@ function DrawerBody({
           </div>
         )}
 
-        <TabsList className="-mx-5 px-4">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="activity">
-            Activity
-            {merged && merged.runs.length > 0 && <span className="font-mono text-[10.5px] text-muted-foreground">{merged.runs.length}</span>}
-          </TabsTrigger>
-          <TabsTrigger value="review">
-            Review
-            {task.findings.total > 0 && (
-              <span className={cn('font-mono text-[10.5px]', openFindings ? 'text-warning' : 'text-muted-foreground')}>
-                {task.findings.total}
-              </span>
-            )}
-          </TabsTrigger>
-        </TabsList>
+        <InstructionStatus task={task} />
+        <div className="-mx-5 flex flex-wrap items-center justify-between gap-x-2 border-b border-border px-4">
+          <TabsList className="border-0">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="activity">
+              Activity
+              {merged && merged.runs.length > 0 && <span className="font-mono text-[10.5px] text-muted-foreground">{merged.runs.length}</span>}
+            </TabsTrigger>
+            <TabsTrigger value="review">
+              Review
+              {task.findings.total > 0 && (
+                <span className={cn('font-mono text-[10.5px]', openFindings ? 'text-warning' : 'text-muted-foreground')}>
+                  {task.findings.total}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+          <InstructionActions key={task.id} task={task} board={board} disabled={edits.locked} run={run} />
+        </div>
       </header>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 scrollbar-thin">

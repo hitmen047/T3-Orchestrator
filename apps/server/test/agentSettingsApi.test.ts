@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb } from '../src/db/client.ts';
-import { boards, runs, settings } from '../src/db/schema.ts';
+import { boards, runs, settings, tasks } from '../src/db/schema.ts';
 import { boardView, taskDetailView } from '../src/db/views.ts';
 import { createApp } from '../src/http/app.ts';
 import { SettingsStore } from '../src/settings.ts';
@@ -17,12 +17,12 @@ const executor = { executorProvider: 'codex', executorModel: 'gpt-5.5', executor
 const reviewer = { reviewerProvider: 'claudeAgent', reviewerModel: 'claude-opus-5-5', reviewerEffort: 'medium' };
 
 /** Build a real pre-feature database using the released migrations and Drizzle's own ledger. */
-function oldDatabase(tmp: string) {
+function oldDatabase(tmp: string, version: number) {
   const source = path.resolve(import.meta.dirname, '../drizzle');
   const migrationsFolder = path.join(tmp, 'drizzle');
   const journal = JSON.parse(fs.readFileSync(path.join(source, 'meta/_journal.json'), 'utf8'));
-  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx <= 15);
-  expect(journal.entries.at(-1).tag).toBe('0015_plan_specs');
+  journal.entries = journal.entries.filter((e: { idx: number }) => e.idx <= version);
+  expect(journal.entries.at(-1).tag).toBe(version === 15 ? '0015_plan_specs' : '0016_orchestra_agent_settings');
   fs.mkdirSync(path.join(migrationsFolder, 'meta'), { recursive: true });
   fs.writeFileSync(path.join(migrationsFolder, 'meta/_journal.json'), JSON.stringify(journal));
   for (const { tag } of journal.entries) {
@@ -52,10 +52,10 @@ function oldDatabase(tmp: string) {
   return file;
 }
 
-it('migrates 0015 in place and reopens it without losing selections, thread links or run history', () => {
+it.each([15, 16])('migrates 00%d in place and reopens it without losing selections, instructions, thread links or run history', (version) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orchestra old db '));
   try {
-    const file = oldDatabase(tmp);
+    const file = oldDatabase(tmp, version);
     for (let i = 0; i < 2; i++) {
       const db = openDb(file);
       try {
@@ -67,12 +67,17 @@ it('migrates 0015 in place and reopens it without losing selections, thread link
         });
         expect(taskDetailView(db, 't', { staleAfterMinutes: 15 })).toMatchObject({
           number: 7, stage: 'human_review', threadId: 'old-thread', branch: 'topic', worktreePath: 'work tree',
+          taskInstructions: i ? 'Shared' : '', reviewInstructions: i ? 'Reviewer' : '', instructionsVersion: i,
           providerOverride: 'other-account', modelOverride: 'other-model', skipAiReview: true, agentSettings: null,
           runs: [{ status: 'completed', promptText: 'Old prompt', agentRun: null }],
         });
         expect(db.select().from(runs).get()!.launch).toMatchObject({ provider: 'other-account', model: 'other-model' });
         expect(new SettingsStore(db).get().boardDefaults).toMatchObject({ maxParallel: 4, plannerModel: 'custom-planner' });
-        if (i === 0) db.update(boards).set({ agentSettings: executor }).run();
+        expect(db.select().from(runs).get()!.instructionUpdates).toBeNull();
+        if (i === 0) {
+          db.update(boards).set({ agentSettings: executor }).run();
+          db.update(tasks).set({ taskInstructions: 'Shared', reviewInstructions: 'Reviewer', instructionsVersion: 1 }).run();
+        }
       } finally {
         db.$client.close();
       }

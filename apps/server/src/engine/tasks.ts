@@ -6,6 +6,7 @@ import { firstLine, newId, nowIso } from '../util.ts';
 import { addEvent, AppError, emitTask, getBoardOrThrow, getTaskOrThrow, type EngineContext } from './context.ts';
 import { checkMilestone } from './milestones.ts';
 import { taskAgentFields } from './agentEdits.ts';
+import { queueInstructionUpdate } from './instructions.ts';
 
 function blankTask(boardId: string, number: number, position: number): TaskRow {
   const now = nowIso();
@@ -22,6 +23,10 @@ function blankTask(boardId: string, number: number, position: number): TaskRow {
     title: '',
     description: '',
     acceptanceCriteria: [],
+    taskInstructions: '',
+    reviewInstructions: '',
+    instructionsVersion: 0,
+    taskBriefChanged: false,
     category: 'feature',
     complexity: 'medium',
     priority: 'medium',
@@ -97,6 +102,8 @@ export function createTask(ctx: EngineContext, boardId: string, body: CreateTask
       title: body.title,
       description: body.description,
       acceptanceCriteria: body.acceptanceCriteria,
+      taskInstructions: body.taskInstructions ?? '',
+      reviewInstructions: body.reviewInstructions ?? '',
       complexity: body.complexity,
       category: body.category,
       priority: body.priority,
@@ -154,20 +161,42 @@ export function createFollowUp(
   );
 }
 
-const CONTENT_FIELDS = ['title', 'description', 'acceptanceCriteria', 'dependsOn', 'complexity', 'category', 'touches'] as const;
+const PLANNING_FIELDS = ['dependsOn', 'complexity', 'category', 'touches'] as const;
+const TASK_FIELDS = ['title', 'description', 'acceptanceCriteria', 'taskInstructions'] as const;
 
 export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBody): TaskRow {
   const task = getTaskOrThrow(ctx, taskId);
   if (task.stage === 'discarded') throw new AppError('ILLEGAL_TRANSITION', 'discarded tasks cannot be edited', 409);
-  const editingContent = CONTENT_FIELDS.some((f) => body[f] !== undefined);
-  // Content is only editable before the agent starts (or for Edit & retry on a failed task).
+  const { dependsOn, expectedInstructionsVersion, ...fields } = body;
+  if (expectedInstructionsVersion !== undefined && task.instructionsVersion !== expectedInstructionsVersion) {
+    throw new AppError('ILLEGAL_TRANSITION', 'Instructions have changed since you started editing. Check the latest version and try again.', 409);
+  }
+  // Re-saving unchanged text must not interrupt an agent or schedule another review.
+  for (const key of [...TASK_FIELDS, 'reviewInstructions'] as const) {
+    const value = fields[key];
+    if (value === undefined) continue;
+    const same = Array.isArray(value)
+      ? value.length === task.acceptanceCriteria.length && value.every((item, i) => item === task.acceptanceCriteria[i])
+      : value === task[key];
+    if (same) delete fields[key];
+  }
+  const taskChanged = TASK_FIELDS.some((key) => fields[key] !== undefined);
+  const instructionsChanged = taskChanged || fields.reviewInstructions !== undefined;
+  if (instructionsChanged && task.stage === 'done') {
+    throw new AppError('ILLEGAL_TRANSITION', 'Completed tasks cannot receive new instructions.', 409);
+  }
+  if (instructionsChanged && ctx.merging.has(taskId)) {
+    throw new AppError('ILLEGAL_TRANSITION', 'The merge is already in progress. Refresh the card after it finishes.', 409);
+  }
+  const editingPlanning = PLANNING_FIELDS.some((f) => body[f] !== undefined);
+  // Scheduling inputs stay locked once work begins.
   // Removing a dependency is always allowed ("Remove dependency" on a blocked card).
   const onlyRemovesDeps =
-    CONTENT_FIELDS.every((f) => f === 'dependsOn' || body[f] === undefined) &&
+    PLANNING_FIELDS.every((f) => f === 'dependsOn' || body[f] === undefined) &&
     body.dependsOn !== undefined &&
     body.dependsOn.every((d) => currentDeps(ctx, taskId).includes(d));
-  if (editingContent && !['backlog', 'ready', 'failed'].includes(task.stage) && !onlyRemovesDeps) {
-    throw new AppError('ILLEGAL_TRANSITION', `#${task.number} can only be edited in Backlog, Ready or Failed`, 409);
+  if (editingPlanning && !['backlog', 'ready', 'failed'].includes(task.stage) && !onlyRemovesDeps) {
+    throw new AppError('ILLEGAL_TRANSITION', `Scheduling fields for #${task.number} can only be edited in Backlog, Ready or Failed`, 409);
   }
   if (body.dependsOn) checkDeps(ctx, task.boardId, taskId, body.dependsOn);
   checkMilestone(ctx, task.boardId, body.milestoneId);
@@ -175,7 +204,6 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
     throw new AppError('ILLEGAL_TRANSITION', `only Ready tasks can run next (#${task.number} is in ${task.stage})`, 409);
   }
 
-  const { dependsOn, ...fields } = body;
   const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<TaskRow>;
   if (body.agentSettings !== undefined || body.providerOverride !== undefined || body.modelOverride !== undefined || body.skipAiReview !== undefined) {
     const synced = taskAgentFields(task, body);
@@ -203,17 +231,26 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
         if (top != null && top <= task.position) set.position = top - 1024;
       }
     }
+    const changed = [...Object.keys(set), ...(dependsOn ? ['dependsOn'] : [])].filter((k) => k !== 'position');
+    if (instructionsChanged) {
+      set.instructionsVersion = task.instructionsVersion + 1;
+      if (taskChanged && (task.threadId || task.stage === 'implementing')) set.taskBriefChanged = true;
+      set.reviewScore = null;
+      set.reviewScoreReason = null;
+      if (task.stageReason === 'ai_passed' || task.stageReason === 'ai_unresolved') set.stageReason = 'instructions_changed';
+      queueInstructionUpdate(tx, { ...task, ...set }, taskChanged ? 'task' : 'review');
+    }
     if (Object.keys(set).length) tx.update(tasks).set({ ...set, updatedAt: nowIso() }).where(eq(tasks.id, taskId)).run();
     if (dependsOn) {
       tx.delete(taskDeps).where(eq(taskDeps.taskId, taskId)).run();
       for (const d of new Set(dependsOn)) tx.insert(taskDeps).values({ taskId, dependsOnTaskId: d }).run();
     }
-    const changed = [...Object.keys(set), ...(dependsOn ? ['dependsOn'] : [])].filter((k) => k !== 'position');
     if (changed.length) addEvent(tx, { boardId: task.boardId, taskId, type: 'task_edited', payload: { fields: changed } });
   });
   emitTask(ctx, taskId);
   for (const id of unpinned) emitTask(ctx, id);
   if (
+    instructionsChanged ||
     dependsOn ||
     body.priority ||
     body.position !== undefined ||

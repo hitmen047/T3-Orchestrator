@@ -249,6 +249,12 @@ Record the answers in `docs/t3-cli-notes.md` and keep the adapter consistent wit
    - **`changes_requested` with no rounds left:** the task goes to `human_review` with reason `ai_unresolved`. The findings stay attached and the badge shows the count, e.g. "2 major unresolved".
    - **Reviewer run fails:** the task goes to `human_review` with reason `review_failed` and a **Re-run AI review** button.
 
+#### Corrections during a run
+
+**Edit task** updates the shared brief. **Guide reviewer** holds separate review guidance, including decisions made in T3 Code that the executor already knows about. The card stores both until the user changes or clears them. Each active correction records the latest requirements and a unique ID alongside the run. The original prompt stays in history.
+
+Orchestra tries to deliver an edit to the matching active turn once. It waits through pending input. Before using a result it checks confirmation of the latest update. A completed turn that missed the edit gets a follow-up in the task thread or a new independent review. A shared change during AI review supersedes that verdict and returns to the executor. No superseded verdict can authorize a fix or an approval. These corrections leave the fix budget intact.
+
 ### 5.7 Human review
 The drawer opens on the **Review** tab:
 - the **result summary** from the implementer (what changed, tests run, follow-ups),
@@ -296,7 +302,7 @@ Actions:
 Draft (proposed) tasks live in `plan_versions` and aren't `tasks` rows until you accept them.
 
 `stageReason` (string, nullable) gives more detail, for example:
-- **human_review:** `ai_passed`, `ai_unresolved`, `review_failed`, `ai_review_skipped`, `merge_conflict`
+- **human_review:** `ai_passed`, `ai_unresolved`, `instructions_changed`, `review_failed`, `ai_review_skipped`, `merge_conflict`
 - **failed:** `run_failed`, `run_interrupted`, `run_cancelled`, `agent_blocked`, `thread_missing`, `start_failed`
 
 ### 6.2 Columns (derived; one pure function in `packages/shared`)
@@ -338,6 +344,8 @@ All transitions go through `transition(taskId, event)` in one SQLite transaction
 | `review.changes` & no rounds | `ai_review` | `human_review` (`ai_unresolved`) | |
 | `review.failed` | `ai_review` | `human_review` (`review_failed`) | |
 | `user.rerun_review` | `human_review` | `ai_review` | new reviewer thread |
+| `user.revise_task` | `implementing`, `ai_review` | `implementing` | follow up in the executor thread using the revised brief |
+| `user.revise_review` | `ai_review` | `ai_review` or `human_review` if disabled | replace an obsolete verdict without consuming a fix round |
 | `user.request_changes` | `human_review` | `implementing` | send changes message; `fixRound = 0` |
 | `user.send_message` | `human_review`, `failed` | `implementing` | follow-up run |
 | `user.approve` (merge OK) | `human_review` | `done` | local merge done |
@@ -836,7 +844,7 @@ POST   /api/plans/:id/discard
 GET    /api/boards/:id/tasks                   (TaskView[] incl. deps + derived column)
 POST   /api/boards/:id/tasks                   manual task
 GET    /api/tasks/:id                          (detail incl. runs, findings, recent events)
-PATCH  /api/tasks/:id                          title/description/criteria/deps/priority/touches/position/overrides
+PATCH  /api/tasks/:id                          title/description/criteria/taskInstructions/reviewInstructions/expectedInstructionsVersion/deps/priority/touches/position/overrides
 POST   /api/tasks/:id/actions/:action          start | move-to-ready | move-to-backlog | resume | retry-fresh |
                                                request-changes {text} | send-message {text} | rerun-review |
                                                approve | update-branch | open-pr | mark-done | discard |
@@ -963,9 +971,9 @@ Other drops are refused with a tooltip. In particular, cards in Running, Needs I
 
 ### 14.3 Task drawer (right side, 50% width; full screen on small screens)
 
-- **Header:** `#num title` (editable while in backlog or ready), stage badge, reason badge, and actions for the current stage.
+- **Header** shows `#num title`, stage, reason, actions, instruction delivery status and the **Edit task** and **Guide reviewer** controls on open tasks.
 - **Tabs:**
-  1. **Overview:** description (markdown, editable before start), acceptance criteria, dependencies (editable before start), touches, overrides (model, skip AI review).
+  1. **Overview** shows the description, acceptance criteria, task and reviewer instructions, dependencies, touches and overrides. Task text can be updated after starting.
   2. **Activity:** a timeline of runs (kind, round, thread link, status, duration). Each finished run shows the agent's summary (markdown) and, when expanded, the full last message. `events` rows appear in between ("moved to Ready by scheduler").
   3. **Review:** the implementer's result, AI findings (filter by severity; dismiss), the diff viewer and the merge or PR actions.
 - **Composer at the bottom** (in human_review or failed): "Message the agent…", with buttons **Send**, **Request changes** and **Resume**.

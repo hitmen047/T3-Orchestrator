@@ -34,6 +34,8 @@ interface FakeThread {
   messages: ThreadMessage[];
   /** Messages sent while a run was active; each becomes the next run. */
   queue: string[];
+  steerIds?: Set<string>;
+  pendingSteer?: string;
   timers: NodeJS.Timeout[];
   /** Work the agent left running after its turn (setBackground). */
   background?: BackgroundTask[];
@@ -189,6 +191,22 @@ export class FakeT3Client implements T3Client {
     } else runId = this.beginRun(t, message);
     if (fail?.afterSend) throw new T3CliError({ message: 'fake send timed out', code: 'ETIMEDOUT', timedOut: true });
     return { runId, delivery: busy ? 'queued' : 'started' };
+  }
+
+  async steer(threadId: string, runId: string, messageId: string, text: string): Promise<void> {
+    this.calls.push({ op: 'steer', args: { threadId, runId, messageId, text } });
+    this.ensureHealthy();
+    const t = this.get(threadId);
+    if (t.steerIds?.has(messageId)) return;
+    const d = t.detail;
+    if (d.archived || d.status !== 'running' || d.pendingRequestCount || d.activeRunId !== runId || d.latestRunId !== runId) {
+      throw new T3CliError({ message: 'The target turn is no longer running.', code: 1 });
+    }
+    (t.steerIds ??= new Set()).add(messageId);
+    if (this.opts.autoplay) t.pendingSteer = messageId;
+    t.messages.push({ role: 'user', runId, text });
+    d.updatedAt = this.tick();
+    d.itemCount++;
   }
 
   async show(threadId: string, o: { messages?: number } = {}): Promise<{ thread: ThreadDetail; messages: ThreadMessage[] }> {
@@ -370,6 +388,10 @@ export class FakeT3Client implements T3Client {
   /** Ends the current run with an assistant message (and starts the next queued message, if any). */
   finishRun(threadId: string, text: string, status = 'completed'): void {
     const t = this.get(threadId);
+    if (t.pendingSteer && text.includes('```t3orchestra-result\n{')) {
+      text = text.replace('```t3orchestra-result\n{', '```t3orchestra-result\n{\n  "appliedUpdate": ' + JSON.stringify(t.pendingSteer) + ',');
+      delete t.pendingSteer;
+    }
     t.messages.push({ role: 'assistant', runId: t.detail.latestRunId, text });
     Object.assign(t.detail, { status, activeRunId: null, pendingRequestCount: 0, updatedAt: this.tick(), itemCount: t.detail.itemCount + 3 });
     const next = t.queue.shift();
@@ -419,6 +441,7 @@ export class FakeT3Client implements T3Client {
   }
 
   private beginRun(t: FakeThread, message: string): string {
+    delete t.pendingSteer;
     const ordinal = (t.detail.runCount ?? 0) + 1;
     const runId = `run:thread:${t.detail.threadId}:ordinal:${ordinal}`;
     t.messages.push({ role: 'user', runId, text: message });

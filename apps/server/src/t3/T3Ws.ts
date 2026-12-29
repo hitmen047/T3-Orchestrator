@@ -1,5 +1,5 @@
 // T3 Code's WebSocket RPC (`/ws`, the API its own web app uses), for what the CLI cannot do:
-// settle threads, read the provider/model list and list projects. Not a public contract (see
+// settle threads, steer an active turn, read the provider/model list and list projects. Not a public contract (see
 // docs/t3-cli-notes.md), so keep this small.
 import { randomUUID } from 'node:crypto';
 
@@ -86,6 +86,42 @@ export async function dispatchThreadCommands(o: {
     const error = exitError(exits[i]);
     return error === null ? { threadId, ok: true, notFound: false } : { threadId, ok: false, notFound: NOT_FOUND_RE.test(error), error };
   });
+}
+
+/**
+ * Request a steer for the exact active turn. T3 0.1.18 can start or queue a new turn if it just
+ * finished. A successful dispatch acknowledges the command only. Check the transcript separately.
+ */
+export async function steerActiveRun(o: {
+  origin: string;
+  token: string;
+  threadId: string;
+  runId: string;
+  messageId: string;
+  text: string;
+}): Promise<void> {
+  const { origin, token, threadId, runId, messageId, text } = o;
+  try {
+    const url = new URL(origin);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !token.trim() ||
+      !threadId.trim() || !runId.trim() || !messageId.trim() || !text.trim()) throw new Error();
+    const [exit] = await rpc({
+      origin, token,
+      requests: [{
+        tag: 'orchestration.dispatchCommand',
+        payload: {
+          type: 'message.dispatch', commandId: messageId, threadId, messageId,
+          createdBy: 'user', creationSource: 'web', text, attachments: [],
+          dispatchMode: { type: 'steer_active', targetRunId: runId },
+        },
+      }],
+    });
+    if (exitError(exit) !== null) throw new Error();
+  } catch {
+    // RPC failures and socket close reasons may echo a private message or bearer token.
+    throw new Error('T3 did not confirm the update to the active turn.');
+  }
 }
 
 /** `server.getConfig` (needs `orchestration:read`): providers, their models, and T3's settings. */

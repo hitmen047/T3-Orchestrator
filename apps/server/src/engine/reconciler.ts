@@ -7,6 +7,7 @@ import {
   threadStatusGroup,
   type FailedRunStatus,
   type ImplementResult,
+  type InstructionUpdate,
   type RunStatus,
 } from '@t3-orchestra/shared';
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
@@ -22,6 +23,7 @@ import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from '.
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
 import { finalizeIdeas, ideasAttention } from './ideas.ts';
 import { finalizeImport, importAttention } from './imports.ts';
+import { acknowledgedUpdate, steerActiveRun, steerMessage } from './instructions.ts';
 import { finalizeKnowledge, knowledgeAttention } from './knowledge.ts';
 import { adoptChatRuns, chatsToSync, finalizeInsight, insightAttention, insightProgress } from './insights.ts';
 import { parseImplementResult, parsePlanResult, parseReviewResult, parseSpecResult } from './results.ts';
@@ -32,6 +34,7 @@ import {
   insertRun,
   launching,
   launchRun,
+  nextDesignDir,
   notifyFailed,
   recordBoardFacts,
   recoverStartingRun,
@@ -216,7 +219,8 @@ export class Reconciler {
         throw err;
       }
     }
-    const key = summary ? `${summary.status}|${summary.updatedAt}|${summary.latestRunId}` : null;
+    const updateId = run.instructionUpdates?.at(-1)?.id ?? '';
+    const key = summary ? `${summary.status}|${summary.updatedAt}|${summary.latestRunId}|${updateId}` : null;
     // A turn waiting on background work is read again now and then, though its thread doesn't change.
     if (key && this.seen.get(run.threadId!) === key && !ctx.background.due(run.id)) return;
     shown ??= await ctx.t3.show(run.threadId!, { messages: 5 }).catch((err) => {
@@ -227,9 +231,9 @@ export class Reconciler {
       throw err;
     });
     if (!shown) return;
-    if (key) this.seen.set(run.threadId!, key);
     if (run.threadRole === 'insight' && isRunStarted(run, shown.thread.latestRunId)) insightProgress(ctx, run, runTexts(run, shown.messages).texts);
     await this.evaluate(run, shown.thread);
+    if (key) this.seen.set(run.threadId!, key);
   }
 
   /** Updates cached fields and attention; finalizes the run when its thread finished. */
@@ -306,6 +310,14 @@ export class Reconciler {
       ctx.db.update(runs).set({ status: runStatus }).where(eq(runs.id, run.id)).run();
     }
 
+    if (started && group === 'active' && thread.activeRunId &&
+        run.instructionUpdates?.at(-1)?.state === 'pending') {
+      // A background wake or a late steer can advance the T3 turn. Verify continuity
+      // through the transcript before addressing that new turn.
+      const original = run.t3RunId === thread.activeRunId;
+      const continuation = original ? undefined : await this.collectTexts(run, thread);
+      if (original || (continuation && !continuation.interleaved)) await steerActiveRun(ctx, run, thread);
+    }
     if (started && isFinishedGroup(group)) {
       if (group === 'finished_ok' && (await this.waitsInBackground(run, thread))) return;
       await this.finalize(run, thread, group === 'finished_bad');
@@ -329,11 +341,15 @@ export class Reconciler {
   }
 
   /** Assistant messages of every run after the baseline, oldest first (§8 step 4). */
-  private async collectTexts(run: RunRow, threadId: string): Promise<RunTexts> {
+  private async collectTexts(run: RunRow, thread: ThreadDetail): Promise<RunTexts | undefined> {
     const baseOrd = baseOrdinal(run);
     let n = 20;
     for (;;) {
-      const { messages } = await this.ctx.t3.show(threadId, { messages: n });
+      const { messages, thread: current } = await this.ctx.t3.show(thread.threadId, { messages: n });
+      // A late steer can start a new turn between reading the status and the transcript.
+      // Wait for that turn to settle before interpreting any earlier answer.
+      if (run.taskId && (current.latestRunId !== thread.latestRunId || current.status !== thread.status ||
+          current.activeRunId !== thread.activeRunId)) return;
       const coversBaseline = messages.some((m) => {
         const o = runOrdinal(m.runId);
         return o !== null && o <= baseOrd;
@@ -346,16 +362,20 @@ export class Reconciler {
   }
 
   private async finalize(run: RunRow, thread: ThreadDetail, bad: boolean): Promise<void> {
-    const { texts, cut, interleaved } = await this.collectTexts(run, thread.threadId);
-    if (interleaved) {
-      recordAgentRun(this.ctx, run, {
-        interleaved: true,
-        reason: 'Could not isolate the result of this turn from other T3 activity. Inspect the thread before continuing.',
-      });
-    }
+    const collected = await this.collectTexts(run, thread);
+    if (!collected) return;
+    const { texts, cut, interleaved, lastUpdateId } = collected;
+    const problem = interleaved
+      ? 'Could not isolate the result of this turn from other T3 activity. Inspect the thread before continuing.' : undefined;
+    if (problem) recordAgentRun(this.ctx, run, { interleaved: true, reason: problem });
     log.info({ runId: run.id, kind: run.kind, status: thread.status, messages: texts.length }, 'run finished');
     if (run.threadRole === 'plan') return run.kind === 'spec' ? this.finalizeSpec(run, thread, bad, texts) : this.finalizePlan(run, thread, bad, texts);
-    if (run.threadRole === 'review') return this.finalizeReview(run, thread, bad, texts);
+    const ack = lastUpdateId ? acknowledgedUpdate(texts) : undefined;
+    const applied = ack === lastUpdateId ? ack : undefined;
+    // Older runs can have no settings snapshot to record an interleaving on.
+    const issue = problem ?? (run.agentRun?.mismatch || run.agentRun?.interleaved
+      ? run.agentRun.reason ?? 'Check the agent and turn in T3 before continuing.' : undefined);
+    if (run.threadRole === 'review') return this.finalizeReview(run, thread, bad, { texts, applied, issue });
     if (run.threadRole === 'ideas') {
       return finalizeIdeas(this.ctx, run, {
         texts,
@@ -401,21 +421,88 @@ export class Reconciler {
         seenRunId: cut ? cut.lastRunId : thread.latestRunId,
       });
     }
-    return this.finalizeTaskRun(run, thread, bad, texts);
+    return this.finalizeTaskRun(run, thread, bad, { texts, applied, issue });
   }
 
-  private async finalizeTaskRun(run: RunRow, thread: ThreadDetail, bad: boolean, texts: string[]) {
+  /** Re-read after the last asynchronous check. A card edit can race a passing verdict,
+   * the executor lookup for a fix, or a background wake. Never yield on the unchanged path. */
+  private revisedRun(run: RunRow, thread: ThreadDetail, applied: string | undefined): Promise<void> | undefined {
+    const { ctx } = this;
+    const update = ctx.db.select({ updates: runs.instructionUpdates }).from(runs).where(eq(runs.id, run.id)).get()?.updates?.at(-1);
+    if (!update) return;
+    if (update.target === run.threadRole && update.id === applied) {
+      addEvent(ctx.db, {
+        boardId: run.boardId, taskId: run.taskId, runId: run.id, type: 'instructions_confirmed',
+        payload: { target: update.target, updateId: update.id },
+      });
+      return;
+    }
+    return this.replaceUnconfirmedRun(run, thread, update);
+  }
+
+  private async replaceUnconfirmedRun(run: RunRow, thread: ThreadDetail, update: InstructionUpdate) {
+    const { ctx } = this;
+    const task = ctx.db.select().from(tasks).where(eq(tasks.id, run.taskId!)).get()!;
+    const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
+    const review = update.target === 'review';
+    if (review && (!board.aiReview || task.skipAiReview)) {
+      const r = transition(ctx, task.id, { type: 'user.revise_review', skipReview: true }, {
+        runId: run.id, actor: 'user', payload: { updateId: update.id },
+        also: (tx) => finishRun(tx, run.id, { status: 'completed' }),
+      });
+      if (r.ok) await this.afterHumanReview(r.task, run.id, 'AI review skipped');
+      return;
+    }
+    const spec = review ? reviewRunFor(ctx, board, task) : null;
+    let executor = thread;
+    if (!review && run.threadRole === 'review') {
+      const idle = task.threadId && await reviewedExecutor(ctx, task, { threadId: task.threadId, runId: task.lastT3RunId });
+      if (!idle) {
+        const reason = 'The executor changed in T3. Check the task thread and request the saved changes when it is idle.';
+        const r = transition(ctx, task.id, { type: 'review.failed' }, {
+          runId: run.id, actor: 'reconciler', payload: { error: reason },
+          patch: { lastMessage: reason, reviewScore: null, reviewScoreReason: null },
+          also: (tx) => finishRun(tx, run.id, { status: 'failed', error: reason }),
+        });
+        if (r.ok) await this.afterHumanReview(r.task, run.id, 'Task changes need your attention');
+        return;
+      }
+      executor = idle;
+    }
+    // The previous result is historical only. No findings, fixes, score or approval
+    // may escape before the corrected request has had its own chance to complete.
+    let nextId = '';
+    const r = transition(ctx, task.id, { type: review ? 'user.revise_review' : 'user.revise_task' }, {
+      runId: run.id, actor: 'user', payload: { updateId: update.id },
+      patch: spec ? { reviewRound: spec.round!, attention: null, reviewScore: null, reviewScoreReason: null }
+        : { lastT3RunId: executor.latestRunId, attention: null },
+      also: (tx, current) => {
+        finishRun(tx, run.id, { status: 'completed' });
+        nextId = insertRun(tx, spec ?? {
+          boardId: task.boardId, taskId: task.id, kind: 'changes', threadRole: 'task',
+          threadId: executor.threadId, threadLink: current.threadLink,
+          baselineRunId: executor.latestRunId, startItemCount: executor.itemCount,
+          promptText: ctx.prompts.render('changes', {
+            num: current.number, branch: current.branch, designDir: nextDesignDir(ctx, current.id),
+            feedback: 'Apply the updated task and acceptance criteria above. Recheck any earlier work against them before finishing.',
+          }),
+        }).id;
+      },
+    });
+    if (r.ok) await launchRun(ctx, nextId);
+  }
+
+  private async finalizeTaskRun(run: RunRow, thread: ThreadDetail, bad: boolean, { texts, applied, issue }: AgentResult) {
     const { ctx } = this;
     const task = ctx.db.select().from(tasks).where(eq(tasks.id, run.taskId!)).get();
     if (!task) return finishRun(ctx.db, run.id, { status: 'completed' });
     const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
     const lastMessage = texts.at(-1) ?? null;
 
-    if (run.agentRun?.mismatch || run.agentRun?.interleaved) {
-      const reason = run.agentRun.reason!;
-      const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'failed', error: reason });
+    if (issue) {
+      const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'failed', error: issue });
       const r = transition(ctx, task.id, { type: 'run.start_failed' }, {
-        runId: run.id, actor: 'reconciler', patch: { lastMessage: reason }, also: finish,
+        runId: run.id, actor: 'reconciler', patch: { lastMessage: issue }, also: finish,
       });
       if (!r.ok) finish(ctx.db);
       else notifyFailed(ctx, r.task, run.id, 'Check the T3 thread');
@@ -436,6 +523,8 @@ export class Reconciler {
     }
 
     const parsed = parseImplementResult(texts);
+    const revised = this.revisedRun(run, thread, parsed.ok ? applied : undefined);
+    if (revised) return revised;
     const resultRaw = parsed.raw;
     if (parsed.ok && parsed.value.status === 'blocked') {
       const v = parsed.value;
@@ -550,7 +639,7 @@ export class Reconciler {
     });
   }
 
-  private async finalizeReview(run: RunRow, thread: ThreadDetail, bad: boolean, texts: string[]) {
+  private async finalizeReview(run: RunRow, thread: ThreadDetail, bad: boolean, { texts, applied, issue }: AgentResult) {
     const { ctx } = this;
     const task = ctx.db.select().from(tasks).where(eq(tasks.id, run.taskId!)).get();
     if (!task) return finishRun(ctx.db, run.id, { status: 'completed' });
@@ -568,10 +657,10 @@ export class Reconciler {
       else await this.afterHumanReview(r.task, run.id, 'AI review failed');
     };
 
-    if (run.agentRun?.mismatch || run.agentRun?.interleaved) return failReview('failed', run.agentRun.reason!, null);
+    if (issue) return failReview('failed', issue, null);
     if (bad) return failReview(BAD_TO_RUN_STATUS[thread.status] ?? 'failed', `review run ended ${thread.status}`, null);
     const parsed = parseReviewResult(texts);
-    if (!parsed.ok) return failReview('completed', parsed.errors.join('; '), parsed.raw);
+    if (!parsed.ok) return this.revisedRun(run, thread, applied) ?? failReview('completed', parsed.errors.join('; '), parsed.raw);
 
     const review = parsed.value;
     const round = run.round ?? task.reviewRound;
@@ -610,9 +699,11 @@ export class Reconciler {
     // Read the diff before the final T3 check. Do not yield between accepting a verified pass
     // and applying the board's existing approval policy.
     let checked: ThreadDetail | undefined;
-    if (run.agentRun?.reviewTarget) {
-      if (autoCandidate) await refreshDiffStat(ctx, task.id);
-      checked = await reviewedExecutor(ctx, task, run.agentRun.reviewTarget);
+    if (autoCandidate) await refreshDiffStat(ctx, task.id);
+    const target = run.agentRun?.reviewTarget ?? (run.instructionUpdates?.length && task.threadId
+      ? { threadId: task.threadId, runId: task.lastT3RunId } : undefined);
+    if (target) {
+      checked = await reviewedExecutor(ctx, task, target);
       if (!checked) {
         const reason = 'Could not confirm the reviewed executor turn. Check for new work in T3 and re-run AI review when idle.';
         recordAgentRun(ctx, run, { interleaved: true, reason });
@@ -621,6 +712,8 @@ export class Reconciler {
     }
 
     if (blocking.length === 0) {
+      const revised = this.revisedRun(run, thread, applied);
+      if (revised) return revised;
       const r = transition(ctx, task.id, { type: 'review.pass' }, { runId: run.id, actor: 'reconciler', payload, patch: scorePatch, also: storeFindings });
       if (!r.ok) return storeFindings(ctx.db);
       const auto = autoCandidate ? await this.tryAutoApprove(r.task, score, below, run) : 'skipped';
@@ -643,6 +736,8 @@ export class Reconciler {
       }
     }
 
+    const revised = this.revisedRun(run, thread, applied);
+    if (revised) return revised;
     if (threadOk) {
       const fixRound = task.fixRound + 1;
       const message = ctx.prompts.render('fix', {
@@ -813,12 +908,10 @@ export class Reconciler {
   private async tryAutoApprove(task: TaskRow, score: number, below: number, run: RunRow): Promise<'approved' | 'failed' | 'skipped'> {
     const { ctx } = this;
     const runId = run.id;
-    if (run.agentRun?.reviewTarget) {
-      const current = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get();
-      if (current?.autoApproveBelow !== below || !current.aiReview || task.skipAiReview) return 'skipped';
-    } else {
-      await refreshDiffStat(ctx, task.id);
-    }
+    const current = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get();
+    const live = ctx.db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+    if (current?.autoApproveBelow !== below || !current.aiReview || !live || live.skipAiReview ||
+        live.instructionsVersion !== task.instructionsVersion || live.stageReason !== 'ai_passed') return 'skipped';
     try {
       await autoApprove(ctx, task.id, score, below);
       log.info({ taskId: task.id, score, below }, 'auto-approved');
@@ -834,7 +927,10 @@ export class Reconciler {
   /** Diff stat + notification when a task lands in human_review. */
   private async afterHumanReview(task: TaskRow, runId: string, label: string) {
     await refreshDiffStat(this.ctx, task.id);
-    this.ctx.notifier.notify({ type: 'human_review', boardId: task.boardId, taskId: task.id, dedupe: runId, title: `#${task.number} ready for review (${label})`, body: task.title });
+    const current = this.ctx.db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+    if (current?.stage !== 'human_review' || current.reviewRound !== task.reviewRound) return;
+    const reason = current.stageReason === 'instructions_changed' ? 'instructions changed since review' : label;
+    this.ctx.notifier.notify({ type: 'human_review', boardId: task.boardId, taskId: task.id, dedupe: runId, title: `#${task.number} ready for review (${reason})`, body: current.title });
   }
 
   private async checkSettledTask(board: BoardRow, task: TaskRow, s: { latestRunId: string | null; linkedPullRequest: unknown; pullRequests: unknown[] }) {
@@ -869,9 +965,16 @@ function baseOrdinal(run: RunRow): number {
   return run.t3RunId ? (runOrdinal(run.t3RunId) ?? 1) - 1 : (runOrdinal(run.baselineRunId) ?? 0);
 }
 
+interface AgentResult {
+  texts: string[];
+  applied?: string;
+  issue?: string;
+}
+
 interface RunTexts {
   texts: string[];
   interleaved?: boolean;
+  lastUpdateId?: string;
   /** Set when a chat answer stopped at the next question: the T3 run of the last message before it. */
   cut: { lastRunId: string | null } | null;
 }
@@ -886,15 +989,27 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
   let lastRunId: string | null = null;
   // A background wake can legitimately produce a later run without a new user prompt.
   // A later user turn must never supply a result block for our executor or reviewer.
-  const guarded = needsTurnIdentity(run);
+  const guarded = needsTurnIdentity(run) || !!run.instructionUpdates?.length;
   const id = run.t3RunId ?? (guarded ? firstTurnId(run, messages) : null);
   const first = guarded ? messages.findIndex((m) => m.runId === id) : 0;
   if (guarded && (!id || first < 0)) return { texts: [], cut: null, interleaved: true };
   let userTurns = 0;
+  let lastUpdateId: string | undefined;
+  const steers = new Map(run.instructionUpdates?.filter((u) =>
+    u.target === run.threadRole && u.state !== 'pending').map((u) => [steerMessage(u), u.id]));
   for (let i = Math.max(0, first); i < messages.length; i++) {
     const m = messages[i]!;
     if (guarded && m.role === 'user') {
       userTurns++;
+      // T3 may attach our exact, uniquely identified update to the current turn or
+      // start a new turn when the original finishes during dispatch.
+      const update = steers.get(m.text);
+      if (update) {
+        steers.delete(m.text);
+        lastUpdateId = update;
+        texts.length = 0;
+        continue;
+      }
       if (m.runId !== id || (run.threadRole === 'review' && userTurns > 1)) {
         return { texts: [], cut: null, interleaved: true };
       }
@@ -905,7 +1020,7 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
     if (m.role === 'assistant') texts.push(m.text);
     lastRunId = m.runId ?? lastRunId;
   }
-  return { texts, cut: null };
+  return { texts, cut: null, lastUpdateId };
 }
 
 /** Recomputes the cached `+added −removed · files` for a task's branch (best effort). */

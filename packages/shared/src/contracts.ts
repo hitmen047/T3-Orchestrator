@@ -395,11 +395,16 @@ export const EditSpecBody = z.object({ spec: z.string().trim().min(1).max(100_00
 export type EditSpecBody = z.infer<typeof EditSpecBody>;
 export const AcceptPlanBody = z.object({ keys: z.array(z.string()).optional() });
 
+export const MAX_INSTRUCTIONS_LENGTH = 16_000;
+const instructions = z.string().trim().max(MAX_INSTRUCTIONS_LENGTH);
+
 export const CreateTaskBody = z.object({
   agentSettings: AgentSettings.nullish(),
   title: z.string().trim().min(1).max(120),
   description: z.string().default(''),
   acceptanceCriteria: z.array(z.string().min(1)).default([]),
+  taskInstructions: instructions.optional(),
+  reviewInstructions: instructions.optional(),
   dependsOn: z.array(z.string()).default([]), // task ids
   complexity: z.enum(COMPLEXITIES).default('medium'),
   category: z.enum(CATEGORIES).default('feature'),
@@ -418,6 +423,10 @@ export const PatchTaskBody = z
     title: z.string().trim().min(1).max(120),
     description: z.string(),
     acceptanceCriteria: z.array(z.string().min(1)),
+    taskInstructions: instructions,
+    reviewInstructions: instructions,
+    /** Reject edits based on older instructions without conflicting with progress updates. */
+    expectedInstructionsVersion: z.number().int().nonnegative(),
     dependsOn: z.array(z.string()), // task ids
     complexity: z.enum(COMPLEXITIES),
     category: z.enum(CATEGORIES),

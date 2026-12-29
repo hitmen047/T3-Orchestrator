@@ -74,6 +74,7 @@ function feedbackPrompt(ctx: EngineContext, task: TaskRow, kind: 'changes' | 'fo
 
 export async function runAction(ctx: EngineContext, taskId: string, action: TaskAction, body: TaskActionBody): Promise<TaskRow> {
   const task = getTaskOrThrow(ctx, taskId);
+  if (ctx.merging.has(taskId)) throw new AppError('ILLEGAL_TRANSITION', 'The merge is already in progress.', 409);
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
   const view = () => buildTaskViews(ctx.db, [task], viewCtx(ctx))[0]!;
 
@@ -276,7 +277,21 @@ async function localMerge(ctx: EngineContext, task: TaskRow, root: string, baseB
         409,
       );
     }
-    const outcome = await git.mergeNoFf(root, task.branch, `#${task.number} ${task.title} (T3 Orchestra)`);
+    // The user can still correct the card during the git checks above. Once git starts
+    // merging, reject competing actions instead of promising that they can affect it.
+    const latest = getTaskOrThrow(ctx, task.id);
+    if (ctx.merging.has(task.id) || latest.stage !== 'human_review' || latest.threadId !== task.threadId ||
+        latest.lastT3RunId !== task.lastT3RunId || latest.instructionsVersion !== task.instructionsVersion ||
+        (by.auto && (latest.stageReason !== 'ai_passed' || latest.skipAiReview))) {
+      throw new AppError('ILLEGAL_TRANSITION', 'Task changed during merge checks. Review the latest changes before approving.', 409);
+    }
+    ctx.merging.add(task.id);
+    let outcome;
+    try {
+      outcome = await git.mergeNoFf(root, task.branch, `#${task.number} ${task.title} (T3 Orchestra)`);
+    } finally {
+      ctx.merging.delete(task.id);
+    }
     if (outcome.ok) {
       return apply(ctx, task, approveEvent(by, 'merged'), approverOptions(by, { strategy: 'local', mergeSha: outcome.sha, branch: task.branch }));
     }

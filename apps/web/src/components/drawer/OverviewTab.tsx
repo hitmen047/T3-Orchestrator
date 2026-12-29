@@ -35,6 +35,25 @@ export function SectionTitle({ children, action }: { children: ReactNode; action
   );
 }
 
+export function SavedInstructions({ task, reviewOnly = false }: { task: TaskView; reviewOnly?: boolean }) {
+  return (
+    <>
+      {!reviewOnly && task.taskInstructions && (
+        <section>
+          <SectionTitle>Task instructions</SectionTitle>
+          <p className="max-h-48 overflow-y-auto text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere] scrollbar-thin">{task.taskInstructions}</p>
+        </section>
+      )}
+      {task.reviewInstructions && (
+        <section>
+          <SectionTitle>AI reviewer only</SectionTitle>
+          <p className="max-h-48 overflow-y-auto text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere] scrollbar-thin">{task.reviewInstructions}</p>
+        </section>
+      )}
+    </>
+  );
+}
+
 /** Markdown/text block with an Edit → Save/Cancel cycle. */
 function EditableBlock({
   value,
@@ -179,6 +198,8 @@ export function OverviewTab({ task, board, tasks, edits }: { task: TaskDetailVie
           rows={5}
         />
       </section>
+
+      <SavedInstructions task={task} />
 
       <section>
         <SectionTitle>Dependencies</SectionTitle>

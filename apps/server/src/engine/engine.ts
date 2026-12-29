@@ -57,6 +57,7 @@ export class Engine {
     this.ctx = {
       db: o.db,
       t3: o.t3,
+      merging: new Set(),
       bus,
       settings,
       notifier,

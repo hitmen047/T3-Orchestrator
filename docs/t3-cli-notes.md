@@ -83,6 +83,12 @@ Error shapes (exit code 1, message on stderr):
 - `pendingRequestCount` is only in `show`. The CLI does not say whether a pending request is a question or an
   approval, so `attention` is `'waiting'` unless T3 exposes more later. The UI shows "Waiting for you".
 
+## Steering active turns (verified with T3 0.1.18)
+
+An ordinary `thread send` can queue another turn or answer a pending request. For an active turn Orchestra uses the local session and WebSocket RPC described below. It dispatches `message.dispatch` with `dispatchMode: { type: "steer_active", targetRunId }`, a fresh UUID for both `commandId` and `messageId`, `createdBy: "user"`, `creationSource: "web"`, text and an empty attachments array. The target must be running with no pending request.
+
+The RPC response confirms a sequence number. A turn can finish during dispatch, in which case T3 may start or queue a later turn. Orchestra matches the exact submitted text in the transcript and requires the latest UUID in `appliedUpdate` inside the final result block. An unrelated user turn invalidates the result. An ambiguous dispatch is never replayed as a second steer. Without confirmation, a completed turn is followed by a corrected request.
+
 ## Settling threads (verified 2026-11-05, same T3 version)
 
 The CLI has no settle command (`thread` only has `list`/`start`/`send`/`show`). `CliT3Client.settleThreads()` uses

@@ -32,12 +32,13 @@ import { isNotFound, T3CliError, type StartThreadOptions, type ThreadDetail } fr
 import { errorMessage, newId, nowIso, reviewMarker, taskBranchName, taskMarker } from '../util.ts';
 import { emitSecurityAudit } from '../security/service.ts';
 import { emitKnowledgeBuild, emitKnowledgeChanged, knowledgeFor } from '../knowledge/service.ts';
-import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsightMessage, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
+import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsightMessage, emitPlan, emitTask, getTaskOrThrow, type DbOrTx, type EngineContext } from './context.ts';
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
+import { instructionPrefix } from './instructions.ts';
 import {
-  acknowledgeAgentReset, blockedRunReason, captureAgentRun, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
+  acknowledgeAgentReset, blockedRunReason, captureAgentRun, completedExecutor, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
   prepareAgentRun, recordAgentRun,
 } from './agentRuns.ts';
 
@@ -79,6 +80,7 @@ export function insertRun(tx: DbOrTx, r: NewRun): RunRow {
     marker: r.marker ?? null,
     launch: r.launch ?? null,
     agentRun: null,
+    instructionUpdates: null,
     round: r.round ?? null,
     baselineRunId: r.baselineRunId ?? null,
     t3RunId: r.adopted?.t3RunId ?? null,
@@ -591,7 +593,7 @@ function planSpecFor(ctx: EngineContext, task: TaskRow): { planNumber: number; p
 }
 
 export function implementPrompt(ctx: EngineContext, board: BoardRow, task: TaskRow, branch: string): string {
-  return ctx.prompts.render('implement', {
+  return instructionPrefix(task, 'task') + ctx.prompts.render('implement', {
     ...planSpecFor(ctx, task),
     num: task.number,
     boardName: board.name,
@@ -610,8 +612,11 @@ export function implementPrompt(ctx: EngineContext, board: BoardRow, task: TaskR
 }
 
 /** What a task's prompts look up in the knowledge graph by: its text and the paths it touches. */
-function taskFocus(task: TaskRow) {
-  return { text: [task.title, task.description, ...task.acceptanceCriteria].join('\n'), paths: task.touches };
+function taskFocus(task: TaskRow, review = false) {
+  return {
+    text: [task.title, task.description, ...task.acceptanceCriteria, task.taskInstructions, review && task.reviewInstructions].filter(Boolean).join('\n'),
+    paths: task.touches,
+  };
 }
 
 /** Where the task's next round of design options goes (named in every prompt that may make one). */
@@ -660,6 +665,7 @@ export async function startTaskThread(
     patch: {
       attempt,
       branch,
+      taskBriefChanged: false,
       threadId: null,
       threadLink: null,
       worktreePath: null,
@@ -737,7 +743,11 @@ export async function sendTaskMessage(
     actor: o.actor === 'user' ? 'user' : 'reconciler',
     payload: { kind: o.kind, ...o.payload },
     patch: (current) => {
+      if (ctx.merging.has(taskId)) throw new AppError('ILLEGAL_TRANSITION', 'The merge is already in progress.', 409);
       if (current.threadId !== task.threadId) throw new AppError('ILLEGAL_TRANSITION', 'The task thread changed. Refresh before sending.', 409);
+      if (o.kind === 'pr' && current.instructionsVersion !== task.instructionsVersion) {
+        throw new AppError('ILLEGAL_TRANSITION', 'Instructions changed while preparing the pull request. Review them before opening it.', 409);
+      }
       return { ...o.patch, lastT3RunId: baseline };
     },
     also: (tx) => {
@@ -780,11 +790,19 @@ export function reviewRunFor(ctx: EngineContext, board: BoardRow, task: TaskRow)
   // What the implementer's latest turn says it ran, so the reviewer need not repeat slow suites.
   // A turn without a result block leaves lastResult from an older turn, which tested older code.
   const last = task.resultMissing ? null : ImplementResult.safeParse(task.lastResult);
-  const testsRun = last?.success ? last.data.testsRun : [];
+  // A re-review can target a newer turn made directly in T3. Checks from a previous
+  // Orchestra run should never tell the reviewer to skip testing the new code.
+  let testsRun = last?.success ? last.data.testsRun : [];
+  if (testsRun.length && task.stage !== 'implementing') {
+    const knownTurn = task.lastT3RunId && ctx.db.select({ id: runs.id }).from(runs).where(and(
+      eq(runs.taskId, task.id), eq(runs.threadRole, 'task'), eq(runs.t3RunId, task.lastT3RunId), ne(runs.kind, 'pr'),
+    )).get();
+    if (!knownTurn) testsRun = [];
+  }
   const previousFindings = prev.length
     ? prev.map((f) => `- [${f.severity}] ${f.file ?? ''}${f.line ? `:${f.line}` : ''} ${f.title}: ${f.detail}`).join('\n')
     : '';
-  const promptText = ctx.prompts.render('review', {
+  const promptText = instructionPrefix(task, 'review') + ctx.prompts.render('review', {
     num: task.number,
     title: task.title,
     round,
@@ -797,7 +815,7 @@ export function reviewRunFor(ctx: EngineContext, board: BoardRow, task: TaskRow)
     testsRun,
     designChoice: chosenDesign(ctx.db, ctx.config.dataDir, task.id),
     securityReview: board.securityReview ? { brief: board.securityBrief.trim() } : null,
-    knowledge: knowledgeFor(ctx, board, taskFocus(task), 'task'),
+    knowledge: knowledgeFor(ctx, board, taskFocus(task, true), 'task'),
   });
   const { provider, model } = modelFor(board, task, 'review');
   return {
@@ -815,16 +833,34 @@ export function reviewRunFor(ctx: EngineContext, board: BoardRow, task: TaskRow)
 /** user.rerun_review: human_review → ai_review with a new reviewer thread. */
 export async function rerunReview(ctx: EngineContext, taskId: string): Promise<TaskRow> {
   requireHealthy(ctx);
-  const task = ctx.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
-  if (!task) throw new AppError('NOT_FOUND', 'task not found', 404);
+  let task = getTaskOrThrow(ctx, taskId);
+  // A user can request a new review immediately after finishing work in T3. Take the
+  // latest idle turn as the target only here, never while accepting a running review.
+  let external = false;
+  if (task.stage === 'human_review' && task.threadId && (task.instructionsVersion || task.reviewInstructions || task.taskInstructions)) {
+    const current = await ctx.t3.show(task.threadId, { messages: 1 }).catch(() => null);
+    const latest = getTaskOrThrow(ctx, taskId);
+    if (ctx.merging.has(taskId) || latest.stage !== task.stage || latest.threadId !== task.threadId || latest.reviewRound !== task.reviewRound) {
+      throw new AppError('ILLEGAL_TRANSITION', 'The task changed. Check the latest work before starting a review.', 409);
+    }
+    task = latest;
+    if (current && completedExecutor(task, current.thread) && current.thread.latestRunId !== task.lastT3RunId) {
+      external = true;
+      task = { ...task, lastT3RunId: current.thread.latestRunId, activitySinceReview: true };
+    }
+  }
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
   if (!board.aiReview || task.skipAiReview) throw new AppError('ILLEGAL_TRANSITION', 'AI review is disabled for this task.', 409);
   let runId = '';
   const spec = reviewRunFor(ctx, board, task);
   const r = transition(ctx, taskId, { type: 'user.rerun_review' }, {
     actor: 'user',
-    patch: { reviewRound: spec.round! },
+    patch: {
+      reviewRound: spec.round!, reviewScore: null, reviewScoreReason: null,
+      ...(external && { lastT3RunId: task.lastT3RunId, activitySinceReview: true }),
+    },
     also: (tx) => {
+      if (external) addEvent(tx, { boardId: task.boardId, taskId, type: 'external_activity', payload: { latestRunId: task.lastT3RunId } });
       runId = insertRun(tx, spec).id;
     },
   });

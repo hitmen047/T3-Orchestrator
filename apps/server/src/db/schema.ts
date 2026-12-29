@@ -20,6 +20,7 @@ import type {
   IdeaKind,
   IdeaStatus,
   InsightMessageStatus,
+  InstructionUpdate,
   KnowledgeBuildStats,
   KnowledgeBuildStatus,
   KnowledgeEdge,
@@ -234,6 +235,11 @@ export const tasks = sqliteTable(
     title: text('title').notNull(),
     description: text('description').notNull().default(''),
     acceptanceCriteria: text('acceptance_criteria', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    taskInstructions: text('task_instructions').notNull().default(''),
+    reviewInstructions: text('review_instructions').notNull().default(''),
+    instructionsVersion: integer('instructions_version').notNull().default(0),
+    /** The executor's original request is out of date. Reviewer-only edits never set this. */
+    taskBriefChanged: integer('task_brief_changed', { mode: 'boolean' }).notNull().default(false),
     category: text('category').$type<Category>().notNull().default('feature'),
     complexity: text('complexity').$type<Complexity>().notNull().default('medium'),
     priority: text('priority').$type<Priority>().notNull().default('medium'),
@@ -310,6 +316,8 @@ export const runs = sqliteTable(
     /** How to start the thread (new-thread runs only), so a `starting` run can be resumed after a crash. */
     launch: text('launch', { mode: 'json' }).$type<RunLaunch>(),
     agentRun: text('orchestra_agent_run', { mode: 'json' }).$type<AgentRunSnapshot>(),
+    /** Separate from the agent settings snapshot, which can still be updated during launch. */
+    instructionUpdates: text('instruction_updates', { mode: 'json' }).$type<InstructionUpdate[]>(),
     round: integer('round'),
     baselineRunId: text('baseline_run_id'),
     t3RunId: text('t3_run_id'),

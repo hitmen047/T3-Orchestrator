@@ -66,6 +66,9 @@ describe('transition table (spec §6.3)', () => {
     [{ type: 'review.changes', roundsLeft: false }, ['ai_review'], 'human_review', 'ai_unresolved'],
     [{ type: 'review.failed' }, ['ai_review'], 'human_review', 'review_failed'],
     [{ type: 'user.rerun_review' }, ['human_review'], 'ai_review', null],
+    [{ type: 'user.revise_task' }, ['implementing', 'ai_review'], 'implementing', null],
+    [{ type: 'user.revise_review' }, ['ai_review'], 'ai_review', null],
+    [{ type: 'user.revise_review', skipReview: true }, ['ai_review'], 'human_review', 'ai_review_skipped'],
     [{ type: 'user.request_changes' }, ['human_review'], 'implementing', null],
     [{ type: 'user.send_message' }, ['human_review', 'failed'], 'implementing', null],
     [{ type: 'user.approve', outcome: 'merged' }, ['human_review'], 'done', null],
@@ -85,7 +88,7 @@ describe('transition table (spec §6.3)', () => {
   ];
 
   for (const [event, from, to, reason] of rows) {
-    const label = `${event.type}${'roundsLeft' in event ? `(${event.roundsLeft})` : ''}${'outcome' in event ? `(${event.outcome})` : ''}${'status' in event ? `(${event.status})` : ''}${'skipReview' in event ? `(skip=${event.skipReview}${event.prRun ? ',pr' : ''})` : ''}`;
+    const label = `${event.type}${'roundsLeft' in event ? `(${event.roundsLeft})` : ''}${'outcome' in event ? `(${event.outcome})` : ''}${'status' in event ? `(${event.status})` : ''}${'skipReview' in event ? `(skip=${event.skipReview}${'prRun' in event && event.prRun ? ',pr' : ''})` : ''}`;
     it(`${label}: allowed from ${from.join('/')}`, () => {
       for (const stage of from) expect(resolveTransition(stage, event)).toEqual({ to, reason });
     });
@@ -222,6 +225,7 @@ function tv(p: Partial<TaskView> = {}): TaskView {
   return {
     id: `t${n}`, boardId: 'b', number: n, planId: null, planKey: null, followUpOf: null, followUpText: null, milestoneId: null,
     title: `Task ${n}`, description: '', acceptanceCriteria: [], category: 'feature', complexity: 'medium',
+    taskInstructions: '', reviewInstructions: '', instructionsVersion: 0,
     priority: 'medium', touches: [], position: n, stage: 'ready', stageReason: null, attention: null, column: 'ready',
     threadId: null, threadLink: null, branch: null, worktreePath: null, fixRound: 0, reviewRound: 0, reviewScore: null,
     reviewScoreReason: null, skipAiReview: false, runNext: false, providerOverride: null, modelOverride: null, lastSummary: null,

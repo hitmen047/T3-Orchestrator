@@ -153,6 +153,8 @@ export interface AgentSelection {
 
 export interface AgentRunSnapshot {
   requested: ResolvedAgent;
+  /** Length of the current task brief added to a continuation. Rebuild it after a blocked send. */
+  taskBriefLength?: number;
   subagents?: ResolvedSubagents;
   /** The prompt requests background work. This does not certify desktop isolation. */
   backgroundMode?: boolean;

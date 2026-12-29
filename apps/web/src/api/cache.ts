@@ -24,6 +24,8 @@ function detailSignature(t: TaskView): string {
     t.attention,
     t.activeRun?.id ?? null,
     t.activeRun?.status ?? null,
+    t.activeRun?.instructionUpdate,
+    t.instructionsVersion,
     t.fixRound,
     t.reviewRound,
     t.findings,
@@ -45,6 +47,9 @@ function detailSignature(t: TaskView): string {
 
 /** Apply a TaskView (from SSE or a mutation) to the board list and the detail cache. */
 export function applyTask(qc: QueryClient, task: TaskView, opts: { refreshDetail?: boolean } = {}): void {
+  // A slow PATCH response can arrive after a newer edit pushed by SSE.
+  const current = qc.getQueryData<TaskView[]>(keys.tasks(task.boardId))?.find((t) => t.id === task.id);
+  if (current && current.instructionsVersion > task.instructionsVersion) return;
   qc.setQueryData<TaskView[]>(keys.tasks(task.boardId), (old) => upsertById(old, task));
 
   let stale = opts.refreshDetail ?? false;

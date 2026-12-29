@@ -14,6 +14,7 @@ Status: early and experimental. Built and tested on Windows only. Not affiliated
 - **Agent settings** let boards and individual cards choose executor and AI reviewer accounts, models and reasoning levels. [See the controls and T3 limitations](docs/agent-settings.md).
 - **Isolate:** each task gets its own branch and git worktree.
 - **Review:** a separate AI reviewer checks each task. Blocking findings go back to the task agent for fix rounds.
+- Use **Edit task** to correct the brief or acceptance criteria while work is running. **Guide reviewer** lets you pass on decisions from T3 Code or change how the reviewer checks the work. [How updates reach the agents](docs/agent-settings.md#change-a-task-or-guide-the-reviewer).
 - **Needs input:** when an agent asks a question, the card moves to Needs Input and you get a desktop notification. Answer in T3 and the card moves back.
 - **Human review:** read the diff and findings, then merge locally, open a PR, request changes, or mark done.
 - **Extras:** milestones/roadmap, project overview and insights, security audits and scans, a context knowledge graph, project run/preview, and a read-only MCP server.
