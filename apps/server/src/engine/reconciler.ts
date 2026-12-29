@@ -16,6 +16,7 @@ import { childLog } from '../log.ts';
 import { isNotFound, prStateOf, prUrlOf, T3CliError, type ThreadDetail, type ThreadMessage } from '../t3/T3Client.ts';
 import { errorMessage, newId, nowIso } from '../util.ts';
 import { autoApprove } from './actions.ts';
+import { guardedSend, recordAgentRun } from './agentRuns.ts';
 import { backgroundLabel } from './background.ts';
 import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
@@ -345,7 +346,13 @@ export class Reconciler {
   }
 
   private async finalize(run: RunRow, thread: ThreadDetail, bad: boolean): Promise<void> {
-    const { texts, cut } = await this.collectTexts(run, thread.threadId);
+    const { texts, cut, interleaved } = await this.collectTexts(run, thread.threadId);
+    if (interleaved) {
+      recordAgentRun(this.ctx, run, {
+        interleaved: true,
+        reason: 'Could not isolate the result of this turn from other T3 activity. Inspect the thread before continuing.',
+      });
+    }
     log.info({ runId: run.id, kind: run.kind, status: thread.status, messages: texts.length }, 'run finished');
     if (run.threadRole === 'plan') return run.kind === 'spec' ? this.finalizeSpec(run, thread, bad, texts) : this.finalizePlan(run, thread, bad, texts);
     if (run.threadRole === 'review') return this.finalizeReview(run, thread, bad, texts);
@@ -404,14 +411,14 @@ export class Reconciler {
     const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
     const lastMessage = texts.at(-1) ?? null;
 
-    if (run.agentRun?.mismatch) {
+    if (run.agentRun?.mismatch || run.agentRun?.interleaved) {
       const reason = run.agentRun.reason!;
       const finish = (tx: DbOrTx) => finishRun(tx, run.id, { status: 'failed', error: reason });
       const r = transition(ctx, task.id, { type: 'run.start_failed' }, {
         runId: run.id, actor: 'reconciler', patch: { lastMessage: reason }, also: finish,
       });
       if (!r.ok) finish(ctx.db);
-      else notifyFailed(ctx, r.task, run.id, 'T3 settings mismatch');
+      else notifyFailed(ctx, r.task, run.id, 'Check the T3 thread');
       return;
     }
 
@@ -561,7 +568,7 @@ export class Reconciler {
       else await this.afterHumanReview(r.task, run.id, 'AI review failed');
     };
 
-    if (run.agentRun?.mismatch) return failReview('failed', run.agentRun.reason!, null);
+    if (run.agentRun?.mismatch || run.agentRun?.interleaved) return failReview('failed', run.agentRun.reason!, null);
     if (bad) return failReview(BAD_TO_RUN_STATUS[thread.status] ?? 'failed', `review run ended ${thread.status}`, null);
     const parsed = parseReviewResult(texts);
     if (!parsed.ok) return failReview('completed', parsed.errors.join('; '), parsed.raw);
@@ -845,6 +852,7 @@ function baseOrdinal(run: RunRow): number {
 
 interface RunTexts {
   texts: string[];
+  interleaved?: boolean;
   /** Set when a chat answer stopped at the next question: the T3 run of the last message before it. */
   cut: { lastRunId: string | null } | null;
 }
@@ -857,7 +865,16 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
   const baseOrd = baseOrdinal(run);
   const texts: string[] = [];
   let lastRunId: string | null = null;
-  for (const m of messages) {
+  // A background wake can legitimately produce a later run without a new user prompt.
+  // A later user turn must never supply a result block for our executor or reviewer.
+  const guarded = !!run.agentRun && !!run.t3RunId && (run.threadRole === 'review' || guardedSend(run));
+  const first = guarded ? messages.findIndex((m) => m.runId === run.t3RunId) : 0;
+  if (first < 0 && messages.length) return { texts: [], cut: null, interleaved: true };
+  for (let i = Math.max(0, first); i < messages.length; i++) {
+    const m = messages[i]!;
+    if (guarded && m.role === 'user' && m.runId !== run.t3RunId) {
+      return { texts: [], cut: null, interleaved: true };
+    }
     const o = runOrdinal(m.runId) ?? Infinity;
     if (o <= baseOrd) continue;
     if (run.threadRole === 'insight' && m.role === 'user' && o > baseOrd + 1) return { texts, cut: { lastRunId } };

@@ -402,6 +402,66 @@ describe('failures and recovery', () => {
     expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ status: 'blocked', requested: { effort: 'low' } });
   });
 
+  it('does not adopt the other turn if send unexpectedly queues after the idle check', async () => {
+    const task = await humanReview();
+    const send = h.fake.send.bind(h.fake);
+    vi.spyOn(h.fake, 'send').mockImplementationOnce(async (id, message) => {
+      h.fake.externalRun(id);
+      return send(id, message);
+    });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'our changes' });
+    await h.tick();
+    expect(h.openRun(task.id)).toMatchObject({ status: 'starting', agentRun: { delivery: 'queued' } });
+    h.fake.finishRun(task.threadId!, implDone('external result'));
+    await h.tick();
+    expect(h.openRun(task.id)?.t3RunId).toBe(h.fake.get(task.threadId!).detail.latestRunId);
+    await h.finish(task.id, implDone('our changes done'));
+    expect(h.task(task.id).lastSummary).toBe('our changes done');
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it('rejects a later manual pass without consuming it as the reviewer result', async () => {
+    h = await setup({ board: { agentSettings: reviewer, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    const thread = h.openRun(task.id)!.threadId!;
+    h.fake.finishRun(thread, reviewChanges());
+    h.fake.externalRun(thread);
+    h.fake.finishRun(thread, reviewPass(1));
+    await h.tick();
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.interleaved).toBe(true);
+  });
+
+  it('keeps a background wake that has no new user prompt in the same review', async () => {
+    h = await setup({ board: { agentSettings: reviewer } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    const thread = h.openRun(task.id)!.threadId!;
+    h.fake.finishRun(thread, 'Waiting for background checks');
+    h.fake.agentContinues(thread);
+    h.fake.finishRun(thread, reviewPass(2));
+    await h.tick();
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', reviewScore: 2 });
+  });
+
+  it('does not claim an earlier attempt by title if a crash preceded dispatch', async () => {
+    h = await setup({ board: { agentSettings: executor } });
+    const task = h.newTask({ title });
+    applyTransition(h.db, task.id, { type: 'user.start' }, {
+      also: (tx) => insertRun(tx, {
+        boardId: h.board.id, taskId: task.id, kind: 'implement', threadRole: 'task',
+        marker: 'marker', promptText: 'test', launch: { project: h.repo, title: 'previous marker', provider: null, model: null },
+      }),
+    });
+    await h.fake.startThread({ title: h.openRun(task.id)!.launch!.title, project: h.repo, message: 'unrelated' });
+    await h.tick();
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: null });
+    expect(h.runsOf(task.id)[0]!.agentRun?.status).toBe('blocked');
+  });
+
   it('persists the acknowledged ID before readback and recovers by ID even after a rename', async () => {
     h = await setup({ board: { aiReview: false, agentSettings: executor } });
     const task = h.newTask({ title });

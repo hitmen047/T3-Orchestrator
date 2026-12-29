@@ -18,6 +18,7 @@ import {
   type BackgroundTask,
   type StartThreadOptions,
   type T3Client,
+  type SendResult,
   type T3Health,
   type T3Project,
   type ThreadCommandResult,
@@ -173,7 +174,7 @@ export class FakeT3Client implements T3Client {
     return this.threadSelection(threadId);
   }
 
-  async send(threadId: string, message: string): Promise<{ runId?: string }> {
+  async send(threadId: string, message: string): Promise<SendResult> {
     this.calls.push({ op: 'send', args: { threadId, message } });
     this.ensureHealthy();
     const t = this.get(threadId);
@@ -185,7 +186,7 @@ export class FakeT3Client implements T3Client {
     if (busy) t.queue.push(message);
     else runId = this.beginRun(t, message);
     if (fail?.afterSend) throw new T3CliError({ message: 'fake send timed out', code: 'ETIMEDOUT', timedOut: true });
-    return { runId };
+    return { runId, delivery: busy ? 'queued' : 'started' };
   }
 
   async show(threadId: string, o: { messages?: number } = {}): Promise<{ thread: ThreadDetail; messages: ThreadMessage[] }> {

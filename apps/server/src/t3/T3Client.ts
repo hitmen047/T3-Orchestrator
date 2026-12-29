@@ -52,6 +52,12 @@ export interface ThreadMessage {
   role: string;
   runId: string | null;
   text: string;
+  creationSource?: string;
+}
+
+export interface SendResult {
+  runId?: string;
+  delivery?: string;
 }
 
 /** Work an agent left running when its turn ended (T3's `pendingBackgroundTasks`). */
@@ -87,7 +93,7 @@ export interface T3Health {
 export interface T3Client {
   health(): Promise<T3Health>;
   startThread(o: StartThreadOptions): Promise<{ threadId: string; runId?: string; link?: string }>;
-  send(threadId: string, message: string): Promise<{ runId?: string }>;
+  send(threadId: string, message: string): Promise<SendResult>;
   threadSelection(threadId: string): Promise<ThreadSelection>;
   configureThread(threadId: string, selection: ThreadSelection): Promise<ThreadSelection>;
   show(threadId: string, o?: { messages?: number }): Promise<{ thread: ThreadDetail; messages: ThreadMessage[] }>;
@@ -211,7 +217,10 @@ export function normalizeMessages(raw: unknown): ThreadMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((m) => {
     const o = (m ?? {}) as Record<string, unknown>;
-    return { role: str(o.role) ?? 'unknown', runId: str(o.runId), text: str(o.text) ?? '' };
+    return {
+      role: str(o.role) ?? 'unknown', runId: str(o.runId), text: str(o.text) ?? '',
+      ...(typeof o.creationSource === 'string' && { creationSource: o.creationSource }),
+    };
   });
 }
 

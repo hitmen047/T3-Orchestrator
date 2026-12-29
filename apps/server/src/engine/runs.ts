@@ -135,6 +135,16 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
     } else if (run.threadId) {
       try {
         const res = await ctx.t3.send(run.threadId, run.promptText);
+        if (guardedSend(run) && (res.delivery === 'answered' || res.delivery === 'queued' ||
+          !res.runId || res.runId === run.baselineRunId || (res.delivery && res.delivery !== 'started'))) {
+          const delivery = res.delivery === 'answered' || res.delivery === 'queued' ? res.delivery : 'unconfirmed';
+          recordAgentRun(ctx, run, { delivery });
+          if (delivery === 'answered') {
+            failRunStart(ctx, run, 'T3 used the message to answer a pending question. Check the thread before continuing.');
+            return;
+          }
+          return await recoverSend(ctx, run, null);
+        }
         markActive(ctx, run, res.runId ?? null);
       } catch (err) {
         log.warn({ runId, err: errorMessage(err) }, 'send failed; checking latestRunId');
@@ -164,7 +174,7 @@ export async function recoverStartingRun(ctx: EngineContext, pending: RunRow): P
       return;
     }
     const state = run.agentRun?.status;
-    if (state === 'prepared' || state === 'blocked' || (state === 'requested' && run.threadId)) {
+    if (state === 'prepared' || state === 'blocked' || (state === 'requested' && (run.threadId || guardedSend(run)))) {
       const reason = run.agentRun?.reason ?? 'Interrupted before delivery. Check the thread settings in T3 before trying again.';
       recordAgentRun(ctx, run, { status: 'blocked', reason });
       failRunStart(ctx, run, reason);
@@ -219,8 +229,17 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
   try {
     const protectedSend = guardedSend(run);
     const { thread, messages } = await ctx.t3.show(run.threadId!, { messages: protectedSend ? 50 : 1 });
+    const own = messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' &&
+      (!m.creationSource || m.creationSource === 'mcp') && m.text.trim() === run.promptText.trim());
+    if (protectedSend && run.agentRun?.delivery && (!own || !thread.latestRunId || thread.latestRunId === run.baselineRunId)) {
+      // A second client may have started a turn after the idle check. Only observe the
+      // queue. Never attach the other client's answer, resend, or leave a card stuck forever.
+      if (Date.now() - Date.parse(run.startedAt) < 120_000) return;
+      failRunStart(ctx, run, 'T3 has not confirmed a turn for this message. It may still be queued. Check T3 before retrying.');
+      return;
+    }
     if (thread.latestRunId && thread.latestRunId !== run.baselineRunId) {
-      if (protectedSend && !messages.some((m) => m.runId === thread.latestRunId && m.role === 'user' && m.text.trim() === run.promptText.trim())) {
+      if (protectedSend && !own) {
         failRunStart(ctx, run, 'Another turn appeared in T3. Delivery is unconfirmed. Check the thread before sending again.');
         return;
       }

@@ -48,6 +48,12 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
     row.agentRun.previousEffort = { provider: last.provider, model: last.model, effortKey: last.effortKey };
   }
   if (row.launch) row.launch = { ...row.launch, provider: requested.provider, model: requested.model };
+  if (row.launch && row.marker && guardedSend(row)) {
+    // A late response to an earlier attempt must not be linked to a new Retry fresh.
+    const suffix = ' ' + row.id.slice(0, 8);
+    row.marker += suffix;
+    row.launch.title += suffix;
+  }
   if (subagents) row.promptText = executorPrompt(row.promptText, subagents);
 }
 

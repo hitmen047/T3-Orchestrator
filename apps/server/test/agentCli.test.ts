@@ -154,6 +154,9 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
       title: 'private', project: dir, message: 'go', provider: 'one', model: 'big', effort: { id: 'effort', value: 'high' },
     });
     await expect(failed).rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stdout: '', stderr: '' });
+    await expect(client.startThread({ title: 'private', project: dir, message: 'go', provider: 'one', model: 'big' }))
+      .rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stderr: '' });
+    await expect(client.send('test', 'go')).rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stderr: '' });
     await expect(client.threadSelection('test')).rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stderr: '' });
   });
 

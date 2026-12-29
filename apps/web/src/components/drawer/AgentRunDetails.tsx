@@ -20,7 +20,7 @@ function selection(s: AgentSelection) {
 /** History uses only the stored run. Model and board changes never affect these labels. */
 export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
   const { action, requested, sent, confirmed, status, subagents, reason } = snapshot;
-  const warning = status === 'blocked' || status === 'uncertain' || snapshot.mismatch;
+  const warning = status === 'blocked' || status === 'uncertain' || snapshot.mismatch || snapshot.interleaved;
   const advisory = subagents?.mode === 'instruction' || subagents?.mode === 'ask-off';
   return (
     <div className="mt-2 grid gap-1 rounded-md border border-border bg-surface px-2.5 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -31,6 +31,7 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
       <p>{action === 'continue' ? 'Saved defaults' : 'Requested'} · {selection(requested)}</p>
       {sent && <p>{status === 'sent' || action === 'configure' ? 'Passed to T3' : 'Attempted'} · {selection(sent)}</p>}
       {snapshot.configureTarget && !confirmed && <p>Configuration unconfirmed · {selection(snapshot.configureTarget)}</p>}
+      {snapshot.delivery && status === 'sending' && <p>Waiting for T3 to identify the turn. Do not resend.</p>}
       {action === 'start' && !requested.provider && !requested.model && status === 'sent' && (
         <p>Project default · no model flags</p>
       )}

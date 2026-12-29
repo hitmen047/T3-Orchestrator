@@ -17,6 +17,7 @@ import {
   resolveModelSelection,
   T3CliError,
   type BackgroundTask,
+  type SendResult,
   type StartThreadOptions,
   type T3Client,
   type T3Health,
@@ -113,7 +114,7 @@ export class CliT3Client implements T3Client {
         continue;
       }
       // A provider can echo its full configuration in error output. Keep it out of history and logs.
-      const privateOutput = args[0] === 'auth' || args[1] === 'configure' || args.includes('--option');
+      const privateOutput = args[0] === 'auth' || args[0] === 'thread';
       const diagnostics = privateOutput ? {} : { stderr, stdout };
       if (r.timedOut) {
         throw new T3CliError({ message: `t3 ${args.slice(0, 2).join(' ')} timed out`, code: 'ETIMEDOUT', ...diagnostics, timedOut: true });
@@ -122,7 +123,7 @@ export class CliT3Client implements T3Client {
         const text = `${stderr}\n${stdout}`.trim();
         throw new T3CliError({
           message: privateOutput
-            ? `t3 ${args.slice(0, 2).join(' ')} failed. Check the connection and selected options in T3 Code.`
+            ? `t3 ${args.slice(0, 2).join(' ')} failed. Check the connection and settings in T3 Code.`
             : text.split(/\r?\n/)[0] || r.originalMessage || `t3 exited with ${r.exitCode}`,
           code: r.exitCode ?? r.code ?? 'EFAIL',
           ...diagnostics,
@@ -148,7 +149,7 @@ export class CliT3Client implements T3Client {
           /* fall through */
         }
       }
-      throw new T3CliError({ message: `could not parse ${what} JSON output`, code: 'EJSON', stdout });
+      throw new T3CliError({ message: `could not parse ${what} JSON output`, code: 'EJSON' });
     }
   }
 
@@ -221,10 +222,14 @@ export class CliT3Client implements T3Client {
     }
   }
 
-  async send(threadId: string, message: string): Promise<{ runId?: string }> {
+  async send(threadId: string, message: string): Promise<SendResult> {
     const out = await this.exec(['thread', 'send', '--json', threadId, '-'], { stdin: message, timeoutMs: WRITE_TIMEOUT_MS });
     const json = this.parseJson(out, 'thread send') as Record<string, unknown>;
-    return { runId: pickRunId(json) };
+    return {
+      runId: pickRunId(json),
+      // Old responses may name the most recent turn on the thread, not necessarily our message.
+      delivery: typeof json.delivery === 'string' ? json.delivery : typeof json.runId === 'string' ? undefined : 'unconfirmed',
+    };
   }
 
   async threadSelection(threadId: string): Promise<ThreadSelection> {

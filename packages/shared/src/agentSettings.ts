@@ -139,6 +139,9 @@ export interface AgentRunSnapshot {
   previousEffort?: Pick<AgentSelection, 'provider' | 'model' | 'effortKey'>;
   /** Durable intent before the write. Configure can succeed independently of the message. */
   configureTarget?: AgentSelection;
+  /** A queue acknowledgement alone does not identify the run that will produce the answer. */
+  delivery?: 'queued' | 'unconfirmed' | 'answered';
+  interleaved?: boolean;
   status: 'requested' | 'prepared' | 'sending' | 'sent' | 'blocked' | 'uncertain';
   /** A confirmed discrepancy is different from an unavailable read-back. */
   mismatch?: boolean;
