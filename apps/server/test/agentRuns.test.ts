@@ -300,6 +300,23 @@ describe('failures and recovery', () => {
     expect(calls('send')).toEqual([]);
   });
 
+  it('does not claim to reset a custom effort key that disappeared from the catalog', async () => {
+    h = await setup({ board: { aiReview: false, agentSettings: executor } });
+    const original = await h.fake.modelCatalog();
+    const model = original.providers.find((p) => p.id === 'codex')!.models[0]!;
+    model.effort = { id: 'custom_reasoning', values: ['high'] };
+    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValue(original);
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    delete model.effort;
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: PROVIDER_DEFAULT } });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'try to clear' });
+    expect(h.task(task.id).lastMessage).toContain('catalog changed');
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(0);
+  });
+
   it('will not auto-approve a reviewer whose account vanished or whose reported selection differs', async () => {
     h = await setup({ board: { agentSettings: { ...executor, ...reviewer }, autoApproveBelow: 5, mergeStrategy: 'manual' } });
     const task = h.newTask({ title });

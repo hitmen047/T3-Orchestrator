@@ -17,6 +17,7 @@ const record = (raw: unknown) => raw && typeof raw === 'object' ? raw as Record<
 const validId = (v: unknown): v is string => typeof v === 'string' && v === v.trim() && CatalogId.safeParse(v).success;
 const optionId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z][a-zA-Z0-9._:-]{0,79}$/.test(id);
 const isEffort = (id: string) => id === 'reasoningEffort' || id === 'effort' || id === 'thought_level';
+const unrelated = /^(?:fastMode|speed|serviceTier|permissionMode|runtimeMode|mode|approvalPolicy|sandboxMode)$/i;
 
 export function cliCapabilities(start: string | null, configure: string | null, thread: string | null): Capabilities {
   const has = (help: string, flag: string) => new RegExp(`^\\s*--${flag}(?:\\s|$)`, 'm').test(help);
@@ -39,7 +40,7 @@ export function modelEffort(raw: unknown, profiles: unknown): T3ModelView['effor
   if (!Array.isArray(descriptors)) return;
   for (const item of descriptors) {
     const d = record(item);
-    if (d.type !== 'select' || !optionId(d.id) || !Array.isArray(d.options)) continue;
+    if (d.type !== 'select' || !optionId(d.id) || unrelated.test(d.id) || !Array.isArray(d.options)) continue;
     if (d.role !== 'reasoning' && (d.role != null || !isEffort(d.id))) continue;
     const injected = new Set(Array.isArray(d.promptInjectedValues) ? d.promptInjectedValues : []);
     const values = d.options.map((option) => record(option).id).filter(validId)
@@ -68,7 +69,11 @@ export function parseThreadSelection(raw: unknown): ThreadSelection {
 
 /** Only selected IDs and the reasoning level may be recorded in a run. */
 export function observedSelection(selection: ThreadSelection, key?: string): AgentSelection {
-  const option = selection.options.find((o) => o.id === key || isEffort(o.id));
+  const levels = selection.options.filter((o) => o.id === key || isEffort(o.id));
+  const option = levels[0];
+  if (levels.length > 1 || (option && typeof option.value !== 'string')) {
+    throw new Error('The thread has ambiguous reasoning options. Check the selected level in T3 Code before sending.');
+  }
   return {
     provider: selection.provider, model: selection.model,
     effort: typeof option?.value === 'string' ? option.value : null,
@@ -95,12 +100,17 @@ export function nextThreadSelection(
   requested: ResolvedAgent,
   changes: AgentField[],
   catalog: T3ModelCatalogView,
+  previous?: AgentSelection,
 ): ThreadSelection {
   const changeAccount = changes.includes('provider');
   const changeModel = changeAccount || changes.includes('model');
   const issue = continuationIssue(requested, changes);
   if (issue) throw new Error(issue);
   const prior = catalog.providers.find((p) => p.id === current.provider)?.models.find((m) => m.slug === current.model);
+  if (previous?.effortKey && previous.provider === current.provider && previous.model === current.model &&
+    previous.effortKey !== prior?.effort?.id && current.options.some((o) => o.id === previous.effortKey)) {
+    throw new Error('The catalog changed and the previous effort option is still active. Check and clear it in T3 Code before sending.');
+  }
   const level = observedSelection(current, prior?.effort?.id);
   const target = {
     ...requested,

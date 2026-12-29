@@ -39,6 +39,10 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   const changes = row.threadId ? continuationChanges(requested, previous) : [];
   const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
+  const last = previous?.confirmed?.effortKey ? previous.confirmed : previous?.sent ?? previous?.previousEffort;
+  if (last?.effortKey) {
+    row.agentRun.previousEffort = { provider: last.provider, model: last.model, effortKey: last.effortKey };
+  }
   if (row.launch) row.launch = { ...row.launch, provider: requested.provider, model: requested.model };
   if (subagents) row.promptText = executorPrompt(row.promptText, subagents);
 }
@@ -113,7 +117,7 @@ export async function prepareAgentRun(ctx: EngineContext, run: RunRow): Promise<
     if (!catalog?.capabilities?.configure) throw new Error('Cannot verify thread configure support. Update T3 Code before sending.');
     await idleThread(ctx, run);
     const current = await ctx.t3.threadSelection(run.threadId!);
-    const target = nextThreadSelection(current, requested, changes!, catalog);
+    const target = nextThreadSelection(current, requested, changes!, catalog, snapshot.previousEffort);
     const key = reasoningKey(catalog, target);
     await idleThread(ctx, run);
     const applied = await ctx.t3.configureThread(run.threadId!, target);

@@ -135,6 +135,8 @@ export interface AgentRunSnapshot {
   subagents?: ResolvedSubagents;
   action: 'start' | 'configure' | 'continue';
   changes?: AgentField[];
+  /** Used only when a subsequent catalog no longer identifies an option we previously set. */
+  previousEffort?: Pick<AgentSelection, 'provider' | 'model' | 'effortKey'>;
   status: 'requested' | 'prepared' | 'sending' | 'sent' | 'blocked' | 'uncertain';
   /** A confirmed discrepancy is different from an unavailable read-back. */
   mismatch?: boolean;

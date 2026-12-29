@@ -112,16 +112,20 @@ export class CliT3Client implements T3Client {
         this.resetLauncher();
         continue;
       }
+      // A provider can echo its full configuration in error output. Keep it out of history and logs.
+      const privateOutput = args[0] === 'auth' || args[1] === 'configure' || args.includes('--option');
+      const diagnostics = privateOutput ? {} : { stderr, stdout };
       if (r.timedOut) {
-        throw new T3CliError({ message: `t3 ${args.slice(0, 2).join(' ')} timed out`, code: 'ETIMEDOUT', stderr, stdout, timedOut: true });
+        throw new T3CliError({ message: `t3 ${args.slice(0, 2).join(' ')} timed out`, code: 'ETIMEDOUT', ...diagnostics, timedOut: true });
       }
       if (r.failed || r.exitCode !== 0) {
         const text = `${stderr}\n${stdout}`.trim();
         throw new T3CliError({
-          message: text.split(/\r?\n/)[0] || r.originalMessage || `t3 exited with ${r.exitCode}`,
+          message: privateOutput
+            ? `t3 ${args.slice(0, 2).join(' ')} failed. Check the connection and selected options in T3 Code.`
+            : text.split(/\r?\n/)[0] || r.originalMessage || `t3 exited with ${r.exitCode}`,
           code: r.exitCode ?? r.code ?? 'EFAIL',
-          stderr,
-          stdout,
+          ...diagnostics,
           notFound: r.exitCode === 1 && NOT_FOUND_RE.test(text),
           unavailable: r.code === 'ENOENT' || UNAVAILABLE_RE.test(text),
         });

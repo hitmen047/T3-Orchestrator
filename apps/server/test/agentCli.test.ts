@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/http/app.ts';
 import { CliT3Client } from '../src/t3/CliT3Client.ts';
 import { normalizeModelCatalog } from '../src/t3/T3Client.ts';
-import { cliCapabilities, modelEffort, parseThreadSelection, selectionArgs, verifySelection } from '../src/t3/agentOptions.ts';
+import { cliCapabilities, modelEffort, observedSelection, parseThreadSelection, selectionArgs, verifySelection } from '../src/t3/agentOptions.ts';
 import { buildArgs, type Launcher } from '../src/t3/launcher.ts';
 import { implDone, setup } from './harness.ts';
 
@@ -35,6 +35,7 @@ it('reads direct and profiled reasoning choices without leaking account details 
   ]);
   expect(JSON.stringify(catalog)).not.toContain('do-not-return');
   expect(modelEffort({ optionDescriptors: [{ ...descriptor, role: 'mode' }] }, null)).toBeUndefined();
+  expect(modelEffort({ optionDescriptors: [{ ...descriptor, id: 'serviceTier', role: 'reasoning' }] }, null)).toBeUndefined();
   expect(modelEffort({ optionDescriptors: [{ ...descriptor, id: 'effort' }] }, null)?.id).toBe('effort');
 });
 
@@ -54,6 +55,7 @@ it('rejects ambiguous option data and detects a failed reset', () => {
   expect(() => verifySelection({ ...parsed, options: [parsed.options[1]!] }, parsed)).toThrow(/confirm/);
   expect(() => selectionArgs({ ...parsed, provider: '--wait' })).toThrow();
   expect(() => selectionArgs({ ...parsed, options: [{ id: '--env', value: 'x' }] })).toThrow();
+  expect(() => observedSelection({ ...parsed, options: [...parsed.options, { id: 'reasoningEffort', value: 'low' }] })).toThrow(/ambiguous/);
   expect(() => parseThreadSelection({ ...wire, options: [{ id: 'a', value: 'x' }, { id: 'a', value: 'y' }] })).toThrow();
   const cmd: Launcher = { kind: 'cmd', command: 'cmd.exe', prefixArgs: [], cliPath: 'C:\\Путь со знаком\\t3.cmd', env: {} };
   expect(buildArgs(cmd, [...selectionArgs(parsed), 'C:\\Репа с пробелами', '-'])[3]).toContain('--option effort=high --option fastMode=false "C:\\Репа с пробелами"');
@@ -76,6 +78,10 @@ if (args.includes('--help')) {
   process.exit(0);
 }
 fs.appendFileSync(file('calls'), JSON.stringify({ args, text }) + '\n');
+if (fs.existsSync(file('private-error'))) {
+  console.error('private account details');
+  process.exit(1);
+}
 if (args.includes('--provider')) {
   const options = args.flatMap((flag, i) => {
     if (flag !== '--option') return [];
@@ -140,6 +146,15 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     expect(calls().filter((c) => c.args[1] === 'send')).toHaveLength(1);
     await client.startThread(first);
     expect(calls().at(-1)!.args).not.toContain('--option');
+  });
+
+  it('keeps account diagnostics out of errors that could reach Activity or logs', async () => {
+    fs.writeFileSync(path.join(dir, 'private-error'), '1');
+    const failed = client.startThread({
+      title: 'private', project: dir, message: 'go', provider: 'one', model: 'big', effort: { id: 'effort', value: 'high' },
+    });
+    await expect(failed).rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stdout: '', stderr: '' });
+    await expect(client.threadSelection('test')).rejects.toMatchObject({ message: expect.not.stringContaining('private account'), stderr: '' });
   });
 
   it('drives the CLI from REST and withholds send until it has verified an effort reset', async () => {
