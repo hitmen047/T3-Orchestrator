@@ -4,7 +4,7 @@ import {
   type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
 } from '@t3-orchestra/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { boards, runs, tasks, type RunRow } from '../db/schema.ts';
+import { boards, runs, tasks, type RunRow, type TaskRow } from '../db/schema.ts';
 import { nextThreadSelection, observedSelection, verifySelection } from '../t3/agentOptions.ts';
 import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
@@ -31,6 +31,30 @@ function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
     .where(and(eq(runs.threadId, threadId), eq(runs.taskId, taskId), eq(runs.threadRole, 'task')))
     .orderBy(desc(runs.startedAt), desc(sql`rowid`));
   return history.all().find(({ agentRun }) => affectsThreadSelection(agentRun))?.agentRun;
+}
+
+function resumableMessage(kind: RunRow['kind']) {
+  return kind === 'fix' || kind === 'changes' || kind === 'followup' || kind === 'design' || kind === 'options';
+}
+
+export function blockedRunReason(run: RunRow, reason: string) {
+  return run.threadId && resumableMessage(run.kind)
+    ? reason + ' Resume will send the prepared message from Activity with the current settings.'
+    : reason;
+}
+
+/** Only an explicit Resume may re-use the most recent definitely unsent request. Never replay a PR or a rebase. */
+export function blockedMessage(ctx: EngineContext, task: TaskRow, note: string) {
+  if (task.stageReason !== 'start_failed' || !task.threadId) return;
+  const last = ctx.db.select().from(runs)
+    .where(and(eq(runs.taskId, task.id), eq(runs.threadId, task.threadId), eq(runs.threadRole, 'task')))
+    .orderBy(desc(runs.startedAt), desc(sql`rowid`)).limit(1).get();
+  if (!last || last.agentRun?.status !== 'blocked' || !resumableMessage(last.kind)) return;
+  // Keep the exact rendered template and findings. Only the advisory prefix belongs to the old selection.
+  const prefix = last.agentRun.subagents ? executorPrompt('', last.agentRun.subagents) : '';
+  const prompt = last.promptText.startsWith(prefix) ? last.promptText.slice(prefix.length) : last.promptText;
+  const message = note && !prompt.includes(note) ? `Additional user note: ${note}\n\n${prompt}` : prompt;
+  return { kind: last.kind, round: last.round, message, payload: { resumedRunId: last.id } };
 }
 
 export function captureAgentRun(tx: DbOrTx, row: RunRow): void {

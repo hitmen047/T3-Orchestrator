@@ -6,6 +6,7 @@ import { buildTaskViews } from '../db/views.ts';
 import * as git from '../git/git.ts';
 import { isContextPath } from '../knowledge/files.ts';
 import { errorMessage, nowIso } from '../util.ts';
+import { blockedMessage } from './agentRuns.ts';
 import { addEvent, AppError, emitTask, getTaskOrThrow, viewCtx, type EngineContext } from './context.ts';
 import { awaitingDesign, describeChoice, designDir, designFilePath, designRoundsOf } from './designs.ts';
 import { refreshDiffStat } from './reconciler.ts';
@@ -95,7 +96,10 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
 
     case 'resume': {
       if (task.stage !== 'failed') throw new AppError('ILLEGAL_TRANSITION', 'only failed tasks can be resumed', 409);
-      const message = ctx.prompts.render('resume', { num: task.number, status: task.lastThreadStatus ?? task.stageReason ?? 'unknown', note: body.note?.trim() || body.text?.trim() || '' });
+      const note = body.note?.trim() || body.text?.trim() || '';
+      const blocked = blockedMessage(ctx, task, note);
+      if (blocked) return sendTaskMessage(ctx, taskId, { ...blocked, event: { type: 'user.resume' }, actor: 'user' });
+      const message = ctx.prompts.render('resume', { num: task.number, status: task.lastThreadStatus ?? task.stageReason ?? 'unknown', note });
       return sendTaskMessage(ctx, taskId, { kind: 'resume', message, event: { type: 'user.resume' }, actor: 'user' });
     }
 

@@ -37,7 +37,7 @@ import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
 import {
-  acknowledgeAgentReset, captureAgentRun, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
+  acknowledgeAgentReset, blockedRunReason, captureAgentRun, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
   prepareAgentRun, recordAgentRun,
 } from './agentRuns.ts';
 
@@ -120,7 +120,7 @@ export async function launchRun(ctx: EngineContext, runId: string): Promise<void
     try {
       options = await prepareAgentRun(ctx, run);
     } catch (err) {
-      const message = `Agent settings blocked this run. ${errorMessage(err)} No message was sent.`;
+      const message = blockedRunReason(run, `Agent settings blocked this run. ${errorMessage(err)} No message was sent.`);
       recordAgentRun(ctx, run, { status: 'blocked', reason: message });
       failRunStart(ctx, run, message);
       return;
@@ -180,7 +180,7 @@ export async function recoverStartingRun(ctx: EngineContext, pending: RunRow): P
     const state = run.agentRun?.status;
     const uniqueMarker = run.marker?.endsWith(' ' + run.id.slice(0, 8));
     if (state === 'prepared' || state === 'blocked' || (state === 'requested' && (run.threadId || guardedSend(run) || uniqueMarker))) {
-      const reason = run.agentRun?.reason ?? 'Interrupted before delivery. Check the thread settings in T3 before trying again.';
+      const reason = run.agentRun?.reason ?? blockedRunReason(run, 'Interrupted before delivery. Check the thread settings in T3 before trying again.');
       recordAgentRun(ctx, run, { status: 'blocked', reason });
       failRunStart(ctx, run, reason);
       return;
@@ -773,7 +773,8 @@ export function reviewRunFor(ctx: EngineContext, board: BoardRow, task: TaskRow)
        WHERE f.task_id = ? AND f.status = 'open' AND f.run_id = (
          SELECT r.id FROM runs r JOIN review_findings x ON x.run_id = r.id
          WHERE x.task_id = ? ORDER BY r.started_at DESC LIMIT 1)
-       AND EXISTS (SELECT 1 FROM runs fx WHERE fx.task_id = f.task_id AND fx.kind = 'fix' AND fx.started_at >= rr.started_at)`,
+       AND EXISTS (SELECT 1 FROM runs fx WHERE fx.task_id = f.task_id AND fx.kind = 'fix' AND fx.started_at >= rr.started_at
+         AND (fx.orchestra_agent_run IS NULL OR json_extract(fx.orchestra_agent_run, '$.status') = 'sent'))`,
     )
     .all(task.id, task.id) as Array<{ severity: string; file: string | null; line: number | null; title: string; detail: string }>;
   // What the implementer's latest turn says it ran, so the reviewer need not repeat slow suites.

@@ -177,6 +177,61 @@ describe('agent run snapshots', () => {
     expect(h.task(t.id).threadId).toBe(taskThread);
   });
 
+  it('resumes an unsent fix with the saved findings, one fresh instruction and the original round', async () => {
+    h = await setup({ board: { maxFixRounds: 1, agentSettings: { ...executor, ...reviewer, ...advice } } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    const threadId = h.task(task.id).threadId;
+    await h.finish(task.id, implDone());
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'medium' } });
+    h.fake.failNextConfigure = true;
+    await h.finish(task.id, reviewChanges());
+    expect(calls('send')).toHaveLength(0);
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', fixRound: 1, lastMessage: expect.stringContaining('Resume will send') });
+    patchTask(h.ctx, task.id, { agentSettings: { subagentMode: 'ask-off', executorEffort: 'low' } });
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(h.openRun(task.id)).toMatchObject({ kind: 'fix', round: 1, threadId, agentRun: { confirmed: { effort: 'low' } } });
+    const fix = calls('send')[0]!.message;
+    expect(fix).toContain('broken');
+    expect(fix).toContain('work alone');
+    expect(fix).not.toContain('at most 2');
+    expect(fix.match(/Subagents \(advisory\)/g)).toHaveLength(1);
+    await h.finish(task.id, implDone());
+    expect(calls('start').at(-1)!.message).toContain('broken');
+    await h.finish(task.id, reviewChanges());
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', fixRound: 1 });
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it.each(['send-message', 'request-changes'] as const)('resumes the original blocked %s and preserves additional feedback', async (action) => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'medium' } });
+    h.fake.failNextConfigure = true;
+    const text = 'Не забудь проверить анимацию';
+    await runAction(h.ctx, task.id, action, { text });
+    const original = h.runsOf(task.id).at(-1)!.promptText;
+    expect(original).toContain(text);
+    expect(calls('send')).toHaveLength(0);
+    const note = action === 'request-changes' ? text : 'И посмотреть тесты';
+    await runAction(h.ctx, task.id, 'resume', { note });
+    const resumed = calls('send')[0]!.message;
+    expect(resumed).toContain(original);
+    expect(resumed).toContain(note);
+    expect(resumed.split(text)).toHaveLength(2);
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it('never replays an uncertain message even after an explicit Resume', async () => {
+    const task = await humanReview();
+    h.fake.failNextSend = { afterSend: true };
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'possible duplicate' });
+    expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('uncertain');
+    h.fake.finishRun(task.threadId!, implDone());
+    await runAction(h.ctx, task.id, 'resume', {});
+    expect(h.openRun(task.id)?.kind).toBe('resume');
+    expect(calls('send')[1]!.message).not.toContain('possible duplicate');
+  });
+
   it('keeps branch, thread and worktree, preserving non-reasoning options and verifying an explicit reset', async () => {
     const t = await humanReview();
     const saved = h.fake.get(t.threadId!);
