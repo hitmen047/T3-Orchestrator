@@ -11,6 +11,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { laneFor, type BoardLane } from '@/lib/stage';
 import { cn } from '@/lib/utils';
+import { BackgroundModeCheckbox } from './BackgroundModeCheckbox';
 import { PipelineStrip } from './PipelineStrip';
 import { StatusLine } from './StatusLine';
 import { TaskChips } from './TaskChips';
@@ -38,8 +39,7 @@ function OpenInT3({ href, primary }: { href: string; primary?: boolean }) {
 }
 
 /** Toggles "run next": auto-run starts this Ready task before the others (one per board). */
-function RunNextButton({ task }: { task: TaskView }) {
-  const patchTask = usePatchTask();
+function RunNextButton({ task, patchTask }: { task: TaskView; patchTask: ReturnType<typeof usePatchTask> }) {
   const on = task.runNext;
   return (
     <Tip
@@ -69,6 +69,7 @@ function RunNextButton({ task }: { task: TaskView }) {
 
 function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
   const { board, run, openTask, openDesigns } = useBoardContext();
+  const patchTask = usePatchTask();
   const starting = useActionPending(task.id, 'start');
   const resuming = useActionPending(task.id, 'resume');
   const link = currentThreadLink(task);
@@ -82,7 +83,7 @@ function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
           key="start"
           size="xs"
           variant="secondary"
-          disabled={starting}
+          disabled={starting || patchTask.isPending}
           onPointerDown={stop}
           onClick={(e) => {
             stop(e);
@@ -93,7 +94,9 @@ function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
           Start
         </Button>,
       );
-      if (lane === 'ready' && (board.autoRun || task.runNext)) buttons.push(<RunNextButton key="next" task={task} />);
+      if (lane === 'ready' && (board.autoRun || task.runNext)) {
+        buttons.push(<RunNextButton key="next" task={task} patchTask={patchTask} />);
+      }
       break;
     case 'running':
     case 'ai_review':
@@ -156,7 +159,7 @@ function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
           key="resume"
           size="xs"
           variant="secondary"
-          disabled={resuming}
+          disabled={resuming || patchTask.isPending}
           onPointerDown={stop}
           onClick={(e) => {
             stop(e);
@@ -184,8 +187,23 @@ function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
     case 'discarded':
       break;
   }
-  if (buttons.length === 0) return null;
-  return <div className="flex flex-wrap items-center gap-1.5">{buttons.slice(0, 2)}</div>;
+  const editable = lane !== 'done' && lane !== 'discarded';
+  if (!editable && buttons.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {buttons.slice(0, 2)}
+      {editable && (
+        <div className="ml-auto" onPointerDown={stop} onClick={stop} onKeyDown={stop}>
+          <BackgroundModeCheckbox
+            compact
+            checked={task.agentSettings?.backgroundMode}
+            disabled={patchTask.isPending || starting || resuming}
+            onChange={(backgroundMode) => patchTask.mutate({ task, patch: { agentSettings: { backgroundMode } } })}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface CardProps {

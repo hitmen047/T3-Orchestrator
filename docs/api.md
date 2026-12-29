@@ -40,6 +40,7 @@ and `PATCH /api/settings` under `boardDefaults` accept a sparse `agentSettings` 
 | `maxSubagents` | Integer 1–20 or `"$default"` for no count request. Advisory total per executor turn. |
 | `subagentRoles` | Single line up to 300 characters. Empty string explicitly requests no roles. |
 | `skipAiReview` | Boolean on tasks only. The board's review switch and automatic trivial-task skip still apply. |
+| `backgroundMode` | Boolean on tasks only. `true` adds a background-work instruction to each new executor and reviewer prompt. Omitted on creation, `false` or `null` means ordinary prompts. |
 
 A missing PATCH key leaves its value alone. A field set to `null` removes that override.
 `agentSettings: null` clears all known agent preferences on the resource. Tasks inherit
@@ -90,6 +91,10 @@ An unconfirmed or interleaved turn cannot authorize automatic approval.
 When either the executor turn or its reviewer uses advanced controls, the reviewer can
 also carry a `reviewTarget` with the executor thread and run IDs. A changed or unverifiable
 target returns the card to Human Review without an automatic fix or approval.
+
+`runs[].agentRun.backgroundMode: true` records a request to avoid taking desktop focus or
+input on the host. Check the run's delivery status to see whether the prompt was sent.
+This setting uses no CLI option and carries no guarantee of OS-level isolation.
 
 Inspect the returned task and run status after an action. An accepted action may still result
 in Failed or Human Review. After a preflight block, an explicit Resume can reuse the definitely

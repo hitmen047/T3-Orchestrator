@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { applyTask } from '@/api/cache';
 import { api, errorMessage, isApiError } from '@/api/client';
 import { keys } from '@/api/keys';
+import { savingAgentSettings } from '@/api/tasks';
 import { useConfirm } from '@/components/ui/confirm';
 import { joinDeps } from '@/lib/stage';
 
@@ -75,6 +76,14 @@ export interface RunOptions {
 
 function cachedTask(qc: QueryClient, task: TaskView): TaskView | undefined {
   return qc.getQueryData<TaskView[]>(keys.tasks(task.boardId))?.find((t) => t.id === task.id);
+}
+
+// Drag-and-drop and multi-select can bypass the disabled buttons on a card.
+function settingsPending(qc: QueryClient, tasks: TaskView[]) {
+  const pending = tasks.find((task) => savingAgentSettings(qc, task.id));
+  if (!pending) return false;
+  toast.info(`Wait for the agent settings on #${pending.number} to finish saving and try again.`);
+  return true;
 }
 
 /** Shows the expected result of `action` right away; returns that copy (null if nothing changes). */
@@ -188,6 +197,7 @@ export function useTaskActions() {
       body: TaskActionBody = {},
       opts: RunOptions = {},
     ): Promise<TaskView | null> => {
+      if (settingsPending(qc, [task])) return null;
       if (opts.confirm && !(await confirmAction(task, action, opts.board))) return null;
 
       const optimistic = await showOptimistic(qc, task, action, opts);
@@ -222,6 +232,7 @@ export function useTaskActions() {
       action: TaskAction,
       opts: { positions?: ReadonlyMap<string, number> } = {},
     ): Promise<TaskView[]> => {
+      if (settingsPending(qc, list)) return [];
       const optsFor = (t: TaskView): RunOptions => ({ position: opts.positions?.get(t.id) });
       const optimistic = new Map<string, TaskView | null>();
       for (const t of list) optimistic.set(t.id, await showOptimistic(qc, t, action, optsFor(t)));

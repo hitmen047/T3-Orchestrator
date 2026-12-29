@@ -31,6 +31,9 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
         {action === 'continue' ? ' · keep thread selection' : action === 'configure' ? ' · configure before send' : ' · first turn'}
       </p>
       <p>{action === 'continue' ? 'Saved defaults' : 'Requested'} · {selection(requested)}</p>
+      {snapshot.backgroundMode && (
+        <p>Background mode · {status === 'sent' ? 'Included in the prompt' : 'Requested'} · desktop isolation unverified</p>
+      )}
       {sent && <p>{status === 'sent' || action === 'configure' ? 'Passed to T3' : 'Attempted'} · {selection(sent)}</p>}
       {snapshot.configureTarget && !confirmed && <p>Configuration unconfirmed · {selection(snapshot.configureTarget)}</p>}
       {snapshot.delivery && status === 'sending' && (

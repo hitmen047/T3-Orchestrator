@@ -26,6 +26,7 @@ import { useAgentModels } from '@/api/settings';
 import { ClassicExecutorPicker } from '@/components/ClassicExecutorPicker';
 import { Field } from '@/components/fields';
 import { providerLabel } from '@/components/ModelSelect';
+import { BackgroundModeCheckbox } from '@/components/tasks/BackgroundModeCheckbox';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, type SelectOption } from '@/components/ui/select';
@@ -264,6 +265,7 @@ export function taskAgentChoices(task: Task): AgentSettings {
     executorModel: task.modelOverride,
     skipAiReview: task.skipAiReview ? true : undefined,
     ...task.agentSettings,
+    backgroundMode: task.agentSettings?.backgroundMode || undefined,
   };
 }
 
@@ -367,6 +369,13 @@ export function AgentSettingsFields({ board, task, onChange, disabled, classic =
           ' Orchestra resolves the missing part of this classic selection at launch.'}
         {next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}
       </p>
+      {task && (
+        <BackgroundModeCheckbox
+          checked={raw.backgroundMode}
+          disabled={disabled}
+          onChange={(backgroundMode) => onChange({ backgroundMode })}
+        />
+      )}
       <details className="group min-w-0 border-t border-border pt-2">
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-xs font-medium">
           <ChevronDown className="size-3.5 -rotate-90 group-open:rotate-0" />

@@ -22,6 +22,14 @@
 - For an advanced executor or reviewer, Orchestra checks that the same executor turn is complete both before starting the reviewer and when accepting the result. If work moved on in T3 or the turn cannot be verified, the card returns to Human Review without an automatic fix or approval. Wait for the executor to finish, inspect the work and choose **Re-run AI review**. This checks T3 activity. Independent changes on disk may still need manual review.
 - **Overview → Last actual runs** and **Activity** show the saved request, known arguments, confirmations and any advisory text. A missing value in a T3 response is shown as unreported. A provider default means no explicit reasoning option, which can still pick up provider configuration. Confirmation describes T3's selection. Actual token use, pricing, provider execution and child count are unknown.
 
+### Background mode
+
+Tick **Background** on a board card to save the choice immediately. You can also select **Run in the background** in **New task** or **Overview → Overrides**. In the drawer, choose **Save overrides**. Turn it on before moving a card to Ready if Auto-run is enabled.
+
+Orchestra adds a turn-specific instruction to every executor and AI review prompt for this task, including automatic fixes and retries. It asks agents to use hidden processes or isolated headless sessions, keep windows and input away from your desktop, and pass the same rules to any delegated work. Agents should explain skipped steps and flag any required check they cannot safely run.
+
+Clear the checkbox to resume ordinary prompts on the same thread. Changes apply to turns created after saving. A review of a previous background turn still checks that the executor finished that turn. **Activity** shows which prompts included the request. Compliance depends on the agent and its tools. The checkbox provides no OS-level isolation and does not change manual **Run project** commands.
+
 ### Example with disposable accounts
 
 In fake mode, set the executor to `codex-work` / `gpt-5.5` / `high` and choose **Agent instruction** with 2 total children, `codex` / `gpt-5.5-mini` / `low`, roles `tests, review`. Set AI review to `claudeAgent` / `claude-opus-5-5` / `medium`. The executor starts with `reasoningEffort=high`. A separate reviewer starts with `effort=medium`. The preference for two children goes into the executor's prompt once. In Human Review set executor effort to **Provider default** before Request changes to test removal of the previous option on the same thread.

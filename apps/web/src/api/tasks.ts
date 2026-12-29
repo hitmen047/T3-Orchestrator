@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { CreateTaskBody, PatchTaskBody, TaskView } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { applyTask } from './cache';
@@ -48,11 +48,25 @@ function optimisticPatch(task: TaskView, patch: PatchTaskBody): TaskView {
   return { ...task, ...rest };
 }
 
+type TaskPatchRequest = { task: TaskView; patch: PatchTaskBody; silent?: boolean };
+const taskPatchKey = ['patch-task'] as const;
+
+/** Consult the shared mutation cache even when the card that started the save has unmounted. */
+export function savingAgentSettings(qc: QueryClient, taskId: string) {
+  return qc.isMutating({
+    mutationKey: taskPatchKey,
+    predicate: ({ state }) => {
+      const request = state.variables as TaskPatchRequest | undefined;
+      return request?.task.id === taskId && request.patch.agentSettings !== undefined;
+    },
+  }) > 0;
+}
+
 export function usePatchTask() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ task, patch }: { task: TaskView; patch: PatchTaskBody; silent?: boolean }) =>
-      api.patchTask(task.id, patch),
+    mutationKey: taskPatchKey,
+    mutationFn: ({ task, patch }: TaskPatchRequest) => api.patchTask(task.id, patch),
     onMutate: async ({ task, patch }) => {
       await qc.cancelQueries({ queryKey: keys.tasks(task.boardId), exact: true });
       // Role settings are sparse patches. Wait for the validated server view before enabling Start.
