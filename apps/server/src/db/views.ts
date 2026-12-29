@@ -178,6 +178,7 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
   return rows.map((t) => {
     const d = deps.get(t.id) ?? [];
     const run = open.get(t.id);
+    const { pendingReset, ...agentSettings } = t.agentSettings ?? {};
     const background = run ? (ctx.backgroundOf?.(run.id) ?? []) : [];
     let quietMinutes: number | null = null;
     // A thread waiting on background work is quiet on purpose.
@@ -218,7 +219,8 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
       runNext: t.runNext,
       providerOverride: t.providerOverride,
       modelOverride: t.modelOverride,
-      agentSettings: t.agentSettings,
+      agentSettings: Object.keys(agentSettings).length ? agentSettings : null,
+      ...(pendingReset && pendingReset.threadId === t.threadId && { pendingAgentReset: pendingReset.fields }),
       lastSummary: t.lastSummary,
       lastMessage: t.lastMessage,
       resultMissing: t.resultMissing,

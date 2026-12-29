@@ -58,6 +58,58 @@ describe('agent run snapshots', () => {
     expect(calls('configure')).toEqual([]);
   });
 
+  it('does not reconfigure a manual thread when the old card masks the edited board fields', async () => {
+    h = await setup({ board: { aiReview: false } });
+    const task = h.newTask({ title, providerOverride: 'codex', modelOverride: 'gpt-5.5' });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    const thread = h.fake.get(h.task(task.id).threadId!);
+    thread.detail.providerInstanceId = 'codex-work';
+    await patchBoard(h.ctx, h.board.id, { agentSettings: { executorProvider: 'codex', executorModel: 'gpt-5.5-mini' } });
+    const catalog = vi.spyOn(h.fake, 'agentCatalog');
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'go' });
+    expect(thread.detail.providerInstanceId).toBe('codex-work');
+    expect(catalog).not.toHaveBeenCalled();
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(1);
+  });
+
+  it.each([true, false])('applies a cleared legacy override once, also on migrated cards (pre-upgrade %s)', async (migrated) => {
+    h = await setup({ board: { aiReview: false, defaultProvider: 'codex', defaultModel: 'gpt-5.5' } });
+    const task = h.newTask({ title, providerOverride: 'codex-work', modelOverride: 'gpt-5.5' });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    if (migrated) h.db.update(runs).set({ agentRun: null }).where(eq(runs.taskId, task.id)).run();
+    const original = h.task(task.id);
+    patchTask(h.ctx, task.id, { agentSettings: { executorProvider: null, executorModel: null } });
+    expect(taskDetailView(h.db, task.id, { staleAfterMinutes: 15 })).toMatchObject({
+      agentSettings: null, providerOverride: null, modelOverride: null, pendingAgentReset: ['provider', 'model'],
+    });
+    await patchBoard(h.ctx, h.board.id, { defaultModel: 'gpt-5.5-mini' });
+    expect(calls('configure')).toHaveLength(0);
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'switch to board' });
+    expect(calls('configure')).toMatchObject([{ provider: 'codex', model: 'gpt-5.5-mini', threadId: original.threadId }]);
+    expect(h.task(task.id)).toMatchObject({ threadId: original.threadId, agentSettings: null, branch: original.branch });
+    await h.finish(task.id, implDone());
+    const thread = h.fake.get(original.threadId!);
+    thread.detail.model = 'gpt-5.5';
+    await runAction(h.ctx, task.id, 'send-message', { text: 'keep manual' });
+    expect(thread.detail.model).toBe('gpt-5.5');
+    expect(calls('configure')).toHaveLength(1);
+  });
+
+  it.each(['account', 'model'])('blocks an effort-only edit on an unexpected manual %s', async (field) => {
+    const t = await humanReview();
+    const thread = h.fake.get(t.threadId!);
+    if (field === 'account') thread.detail.providerInstanceId = 'codex-work';
+    else thread.detail.model = 'gpt-5.5-mini';
+    patchTask(h.ctx, t.id, { agentSettings: { executorEffort: 'medium' } });
+    await runAction(h.ctx, t.id, 'request-changes', { text: 'do not deliver' });
+    expect(h.task(t.id).lastMessage).toContain('different account or model');
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(0);
+  });
+
   it('saves overrides before Auto-run and freezes the request across board edits and duplicate launches', async () => {
     h = await setup({ board: { autoRun: true, agentSettings: { ...executor, ...advice } } });
     const task = h.newTask({ title, agentSettings: { executorProvider: 'codex-work' } });

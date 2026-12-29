@@ -31,7 +31,7 @@ import type {
 } from './enums.ts';
 import type { AppSettings, DesignChoice, ImplementResult, PlanAnswer, PlanResult, PlanTask, SpecQuestion } from './contracts.ts';
 import type { MarketingSourceView } from './marketing.ts';
-import type { AgentRunSnapshot, AgentSettings } from './agentSettings.ts';
+import type { AgentField, AgentRunSnapshot, AgentSettings } from './agentSettings.ts';
 import type { ProjectRunView, RunConfig } from './projectRun.ts';
 import type { KnowledgeBuildView } from './knowledge.ts';
 import type { SecurityAuditView, SecurityFindingView, SecurityOpenCounts, SecurityScanView } from './security.ts';
@@ -211,6 +211,8 @@ export interface DesignSummaryView {
 
 export interface TaskView {
   agentSettings?: AgentSettings | null;
+  /** Previously stored legacy overrides explicitly cleared for the next send on this thread. */
+  pendingAgentReset?: AgentField[];
   id: string;
   boardId: string;
   number: number;

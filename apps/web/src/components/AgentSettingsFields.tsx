@@ -31,7 +31,7 @@ import { Select, type SelectOption } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
 type Task = Pick<TaskView, 'agentSettings' | 'complexity' | 'providerOverride' | 'modelOverride' | 'skipAiReview'>
-  & Partial<Pick<TaskDetailView, 'threadId' | 'runs' | 'stage'>>;
+  & Partial<Pick<TaskDetailView, 'threadId' | 'runs' | 'stage' | 'pendingAgentReset'>>;
 type Edit = (patch: AgentSettings) => void;
 
 const INHERIT = '$inherit';
@@ -287,7 +287,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const previous = task?.runs?.findLast((r) =>
     r.threadRole === 'task' && r.threadId === task.threadId && affectsThreadSelection(r.agentRun),
   )?.agentRun;
-  const changes = task?.threadId ? continuationChanges(executor, previous) : [];
+  const changes = task?.threadId ? continuationChanges(executor, previous, task.pendingAgentReset) : [];
   const configure = changes.length > 0;
   const keep = !!task?.threadId && !configure;
   const next = checkAgent(executor, catalog, keep ? 'instruction' : configure ? 'configure' : 'start');
@@ -330,7 +330,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
       <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={!!task?.threadId && task.stage !== 'failed'} onChange={onChange} />
       <p className="text-xs text-muted-foreground">
         {keep ? 'Send keeps the current T3 thread settings, including manual choices.'
-          : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. A model change may require adjusting other options in T3 first.`
+          : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. If the account, model or other options conflict, check the thread in T3 first.`
           : 'Start and Auto-run use the saved selection on the first turn.'}
         {task?.stage === 'failed' && ' Retry fresh starts a new thread using the saved selection.'}
         {next.effortKey && !keep && <> Effort sent as <code>{next.effortKey}={next.effort}</code>.</>}

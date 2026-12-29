@@ -36,7 +36,7 @@ import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsi
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
-import { captureAgentRun, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
+import { acknowledgeAgentReset, captureAgentRun, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
 
 const log = childLog('runs');
 
@@ -341,10 +341,13 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
 }
 
 function markActive(ctx: EngineContext, run: RunRow, t3RunId: string | null) {
-  ctx.db.update(runs).set({
-    status: 'active', t3RunId, error: null,
-    ...(run.agentRun && { agentRun: { ...run.agentRun, status: 'sent' as const } }),
-  }).where(eq(runs.id, run.id)).run();
+  ctx.db.transaction((tx) => {
+    tx.update(runs).set({
+      status: 'active', t3RunId, error: null,
+      ...(run.agentRun && { agentRun: { ...run.agentRun, status: 'sent' as const } }),
+    }).where(eq(runs.id, run.id)).run();
+    acknowledgeAgentReset(tx, run);
+  });
   if (run.taskId) {
     ctx.db.update(tasks).set({ lastActivityAt: nowIso(), updatedAt: nowIso() }).where(eq(tasks.id, run.taskId)).run();
     emitTask(ctx, run.taskId);

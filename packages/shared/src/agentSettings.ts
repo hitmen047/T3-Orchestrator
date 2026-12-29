@@ -76,6 +76,22 @@ interface TaskInput {
   agentSettings?: AgentSettings | null;
 }
 
+/**
+ * An old override has no advanced field or run snapshot to compare after a reset.
+ * Remember the user's choice to inherit on this thread, without copying board values.
+ */
+export function legacyResetFields(task: TaskInput, patch: AgentSettings | null | undefined, pending: AgentField[] = []) {
+  const fields = new Set(pending);
+  for (const key of ['provider', 'model'] as const) {
+    const name = key === 'provider' ? 'executorProvider' : 'executorModel';
+    const value = patch === null ? null : patch?.[name];
+    if (value === undefined) continue;
+    if (value !== null) fields.delete(key);
+    else if (task[`${key}Override`] && task.agentSettings?.[name] == null) fields.add(key);
+  }
+  return [...fields];
+}
+
 const source = (task: unknown, board: unknown): SettingSource => task != null ? 'task' : board != null ? 'board' : 'default';
 const value = (v: string | null | undefined) => v === PROVIDER_DEFAULT ? null : v || null;
 
@@ -87,15 +103,17 @@ export function resolveAgentSettings(board: BoardInput, task: TaskInput | null, 
   const p = `${prefix}Provider` as const;
   const m = `${prefix}Model` as const;
   const e = `${prefix}Effort` as const;
-  const sharedProvider = role === 'subagent' ? null : board.defaultProvider;
-  const sharedModel = role === 'subagent' ? null : (role === 'review' && board.reviewerModel) || board.defaultModel;
+  const sharedProvider = role === 'subagent' ? null : board.defaultProvider || null;
+  const sharedModel = role === 'subagent' ? null : (role === 'review' && board.reviewerModel) || board.defaultModel || null;
   const bp = b?.[p] ?? sharedProvider;
-  const tp = t?.[p] ?? (role === 'task' ? task?.providerOverride : null);
+  const tp = t?.[p] ?? (role === 'task' ? task?.providerOverride || null : null);
   const provider = value(tp ?? bp);
   const bm = provider === value(bp) ? b?.[m] ?? (provider === sharedProvider ? sharedModel : null) : null;
-  const tm = t?.[m] ?? (role === 'task' ? task?.modelOverride : null);
-  const keys = { provider: p, model: m, effort: e };
-  const explicit = (Object.keys(keys) as AgentField[]).filter((field) => b?.[keys[field]] != null || t?.[keys[field]] != null);
+  const tm = t?.[m] ?? (role === 'task' ? task?.modelOverride || null : null);
+  const explicit: AgentField[] = [];
+  if (t?.[p] != null || (tp == null && b?.[p] != null)) explicit.push('provider');
+  if (t?.[m] != null || (tm == null && provider === value(bp) && b?.[m] != null)) explicit.push('model');
+  if (t?.[e] != null || b?.[e] != null) explicit.push('effort');
   return {
     role,
     provider,
@@ -135,6 +153,8 @@ export interface AgentRunSnapshot {
   subagents?: ResolvedSubagents;
   action: 'start' | 'configure' | 'continue';
   changes?: AgentField[];
+  /** Only acknowledge the pending legacy reset captured by this turn. */
+  resetId?: string;
   /** Used only when a subsequent catalog no longer identifies an option we previously set. */
   previousEffort?: Pick<AgentSelection, 'provider' | 'model' | 'effortKey'>;
   /** Durable intent before the write. Configure can succeed independently of the message. */
@@ -158,14 +178,15 @@ export function affectsThreadSelection(snapshot: AgentRunSnapshot | null | undef
 }
 
 /** A manual selection in T3 survives until the corresponding Orchestra setting changes. */
-export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null): AgentField[] {
+export function continuationChanges(next: ResolvedAgent, previous?: AgentRunSnapshot | null, reset: AgentField[] = []): AgentField[] {
   const last = previous?.requested;
-  if (!last) return next.explicit;
+  if (!last) return [...new Set([...next.explicit, ...reset])];
   // Older boards only chose a model when creating a thread. Changing their shared defaults
   // must not turn an ordinary send into a configure call.
   const retry = previous.status !== 'sent' && !!previous.configureTarget;
-  if (!retry && last.legacy && next.legacy) return [];
+  if (!retry && last.legacy && next.legacy) return reset;
   return (['provider', 'model', 'effort'] as const).filter((field) =>
+    reset.includes(field) ||
     (retry && previous.changes?.includes(field)) ||
     next[field] !== last[field] || next.sources[field] !== last.sources[field] ||
     next.explicit.includes(field) !== last.explicit.includes(field) ||

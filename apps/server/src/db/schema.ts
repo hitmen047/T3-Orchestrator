@@ -2,6 +2,7 @@
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type {
   AcceptInto,
+  AgentField,
   AgentRunSnapshot,
   AgentSettings,
   AnyIdeaCategory,
@@ -210,6 +211,10 @@ export const milestones = sqliteTable(
   (t) => [uniqueIndex('milestones_board_number').on(t.boardId, t.number)],
 );
 
+export type StoredTaskAgentSettings = AgentSettings & {
+  pendingReset?: { id: string; threadId: string; fields: AgentField[] };
+};
+
 export const tasks = sqliteTable(
   'tasks',
   {
@@ -253,7 +258,7 @@ export const tasks = sqliteTable(
     runNext: bool('run_next').notNull().default(false),
     providerOverride: text('provider_override'),
     modelOverride: text('model_override'),
-    agentSettings: text('orchestra_agent_settings', { mode: 'json' }).$type<AgentSettings>(),
+    agentSettings: text('orchestra_agent_settings', { mode: 'json' }).$type<StoredTaskAgentSettings>(),
     lastResult: text('last_result', { mode: 'json' }),
     lastSummary: text('last_summary'),
     lastMessage: text('last_message'),

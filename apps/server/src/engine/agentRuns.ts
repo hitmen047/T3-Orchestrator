@@ -40,9 +40,12 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   const requested = resolveAgentSettings(board, task, row.threadRole);
   const subagents = row.threadRole === 'task' ? resolveSubagents(board, task) : undefined;
   const previous = row.threadId ? previousSelection(tx, task.id, row.threadId) : null;
-  const changes = row.threadId ? continuationChanges(requested, previous) : [];
+  const reset = task.agentSettings?.pendingReset;
+  const pending = row.threadId && reset?.threadId === row.threadId ? reset : undefined;
+  const changes = row.threadId ? continuationChanges(requested, previous, pending?.fields) : [];
   const action = !row.threadId ? 'start' : changes.length ? 'configure' : 'continue';
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
+  if (pending) row.agentRun.resetId = pending.id;
   const last = previous?.confirmed?.effortKey ? previous.confirmed : previous?.sent ?? previous?.configureTarget ?? previous?.previousEffort;
   if (last?.effortKey) {
     row.agentRun.previousEffort = { provider: last.provider, model: last.model, effortKey: last.effortKey };
@@ -61,6 +64,16 @@ export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<A
   if (!run.agentRun) return;
   run.agentRun = { ...run.agentRun, ...patch };
   ctx.db.update(runs).set({ agentRun: run.agentRun }).where(eq(runs.id, run.id)).run();
+}
+
+/** A user can edit overrides while a send is pending. Clear only the acknowledged reset. */
+export function acknowledgeAgentReset(tx: DbOrTx, run: RunRow) {
+  const resetId = run.agentRun?.resetId;
+  if (!resetId || !run.taskId) return;
+  const task = tx.select({ settings: tasks.agentSettings }).from(tasks).where(eq(tasks.id, run.taskId)).get();
+  const { pendingReset, ...settings } = task?.settings ?? {};
+  if (pendingReset?.id !== resetId) return;
+  tx.update(tasks).set({ agentSettings: Object.keys(settings).length ? settings : null }).where(eq(tasks.id, run.taskId)).run();
 }
 
 function observedPair(thread: ThreadDetail): AgentSelection | undefined {

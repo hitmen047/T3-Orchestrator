@@ -30,6 +30,28 @@ describe('agent settings', () => {
     expect(resolveAgentSettings(edited, null, 'subagent')).toMatchObject({ provider: null, model: null });
   });
 
+  it('keeps blank legacy choices inherited and ignores masked advanced defaults', () => {
+    const blank = resolveAgentSettings(board, { providerOverride: '', modelOverride: '' }, 'task');
+    expect(blank).toMatchObject({ legacy: true, provider: 'shared', model: 'base', sources: { provider: 'board', model: 'board' } });
+    const advanced = { ...board, agentSettings: { executorProvider: 'b', executorModel: 'full' } };
+    const old = resolveAgentSettings(advanced, { providerOverride: 'a', modelOverride: 'mini' }, 'task');
+    expect(old).toMatchObject({ provider: 'a', model: 'mini', legacy: true, explicit: [] });
+    expect(resolveAgentSettings(advanced, { providerOverride: 'a' }, 'task')).toMatchObject({ legacy: true, model: null });
+    expect(continuationChanges(old, null, ['provider'])).toEqual(['provider']);
+    expect(continuationChanges(blank, { requested: old, action: 'start', status: 'sent' }, ['model'])).toEqual(['model']);
+  });
+
+  it('does not guess an account or model from an incomplete catalog', () => {
+    const short = { ...catalog, defaultProvider: null, providers: catalog.providers.map((p) => ({
+      ...p, omittedModels: 2, models: p.models.map((m) => ({ ...m, isDefault: false })),
+    })) };
+    const base = { ...board, defaultProvider: null, defaultModel: null };
+    const pick = (agentSettings: AgentSettings) => checkAgent(resolveAgentSettings(base, { agentSettings }, 'task'), short, 'start');
+    expect(pick({ executorProvider: 'a' }).error).toMatch(/default model/);
+    expect(pick({ executorModel: 'full' }).error).toMatch(/default account/);
+    expect(pick({ executorProvider: 'b', executorModel: 'full' })).toEqual({ provider: 'b', model: 'full' });
+  });
+
   it('only inherits fields that have no explicit selection', () => {
     const defaults = { executorModel: 'full', executorProvider: 'a', executorEffort: 'max', subagentRoles: 'QA', maxSubagents: 2 };
     const settings = { executorEffort: PROVIDER_DEFAULT, subagentRoles: '', maxSubagents: PROVIDER_DEFAULT, skipAiReview: false } as const;

@@ -98,6 +98,10 @@ export function nextThreadSelection(
   const changeModel = changeAccount || changes.includes('model');
   const issue = continuationIssue(requested, changes);
   if (issue) throw new Error(issue);
+  if ((!changeAccount && requested.provider && requested.provider !== current.provider) ||
+      (!changeModel && requested.model && requested.model !== current.model)) {
+    throw new Error('The thread uses a different account or model. Match the selection in T3 or explicitly choose the new pair before sending.');
+  }
   const prior = catalog.providers.find((p) => p.id === current.provider)?.models.find((m) => m.slug === current.model);
   if (previous?.effortKey && previous.provider === current.provider && previous.model === current.model &&
     previous.effortKey !== prior?.effort?.id && current.options.some((o) => o.id === previous.effortKey)) {
@@ -106,6 +110,7 @@ export function nextThreadSelection(
   const level = observedSelection(current, prior?.effort?.id);
   const target = {
     ...requested,
+    legacy: false,
     provider: changeAccount ? requested.provider : current.provider,
     model: changeModel ? requested.model : current.model,
     effort: changes.includes('effort') || requested.explicit.includes('effort') ? requested.effort : level.effort ?? null,
