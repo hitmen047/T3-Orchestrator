@@ -131,9 +131,12 @@ t3 --version
 t3 thread start --help
 t3 thread send --help
 t3 thread configure --help
+t3 auth session issue --help
 ```
 
-A missing command or flag disables that capability. A missing account or level remains saved. Reconnect it or choose a compatible setting before retrying. Existing runs keep their recorded settings. Earlier boards can still start and send without reasoning flags or thread configuration. See [agent settings](agent-settings.md) for the limits of the checks. A real task can consume provider quota even when used as a connectivity test.
+A missing command or flag disables that capability. Advanced selection also needs the public T3 MCP capability catalog on the local server. The adapter uses the CLI's existing authorization to request a short-lived read-only session. Do not issue or paste a token manually. With a partial model list, try the model ID in the search box. If the catalog is unavailable, reconnect T3 and use **Refresh T3 models** before editing advanced options.
+
+A missing account or level remains saved. Reconnect it or choose a compatible setting before retrying. Existing runs keep their recorded settings. Earlier boards can still start and send without reasoning flags or thread configuration. See [agent settings](agent-settings.md) for the limits of the checks. A real task can consume provider quota even when used as a connectivity test.
 
 ## Update Orchestra in the local branch
 

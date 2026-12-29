@@ -15,7 +15,8 @@ as `@t3-orchestra/shared`.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/health` | | `HealthView` |
-| GET | `/api/t3/models` | `?refresh=1` to bypass the catalog cache | `T3ModelCatalogView` with CLI capabilities and per-model reasoning choices |
+| GET | `/api/t3/models` | | Original provider and model catalog for shared defaults and classic selections |
+| GET | `/api/t3/agent-models` | Optional `?refresh=1&model=one&model=two` | `T3ModelCatalogView` with public MCP choices and CLI capabilities |
 | GET | `/api/settings` | | `AppSettings` |
 | PATCH | `/api/settings` | `PatchSettings` (deep-partial for `notifications`, `boardDefaults`) | `AppSettings` |
 | GET | `/api/settings/info` **+** | | `SettingsInfo`: `{ dataDir, port, publicUrl, fake, launcher: { kind, command, cliPath } \| null, promptsDir, overriddenPrompts: string[], templates: string[] }` |
@@ -46,6 +47,8 @@ from the current board. Board creation copies application defaults once. Existin
 `defaultProvider`, `defaultModel`, `reviewerModel` and `plannerModel` remain shared fallbacks.
 The old task fields `providerOverride`, `modelOverride` and `skipAiReview` are still accepted
 and kept in sync. If both representations occur in one request the named nested field wins.
+An explicit reset on an older linked task may report `pendingAgentReset` until the new
+selection has been applied and the turn acknowledged. This is a read-only field.
 
 For example, this task PATCH keeps the board's model and asks the provider to choose the effort.
 
@@ -61,17 +64,34 @@ For example, this task PATCH keeps the board's model and asks the provider to ch
 }
 ```
 
-`GET /api/t3/models` returns `capabilities.startOptions`, `configure` and `configureOptions`.
-Each flag is true, false or null (unknown). A model can include `effort: { id, values }`.
+`GET /api/t3/agent-models` returns `capabilities.startSelection`, `startOptions`, `configure`
+and `configureOptions`. Each flag is true, false or null (unknown). A model can include
+`effort: { id, values }`. A provider can have `omittedModels` when T3 returns a short list.
+Pass up to six `model` query parameters to include matching entries. IDs can have up to
+256 characters, but T3 accepts searches of at most 200. Longer IDs must already be listed.
+`refresh=1` bypasses Orchestra's one-minute cache and rechecks the launcher. It does not
+request an upstream provider refresh. The public catalog may omit default account and model
+IDs. In that case an advanced selection needs both IDs or neither, with no explicit effort
+when neither is specified. Classic first-turn fields retain their previous resolution.
+
 The adapter derives option IDs. Clients cannot submit option keys, CLI flags or permission settings.
-Unsupported edits return HTTP 400. Unrelated edits and clearing a selection remain possible
-when an account disappears. The server checks the effective selection again before delivery.
+Unsupported edits return HTTP 400. An unavailable catalog endpoint returns HTTP 503.
+Unrelated edits remain possible when an account disappears. The server checks the effective
+selection again before delivery.
 
 Task detail includes `runs[].agentRun` for new executor and reviewer runs. The run transaction
 captures the requested values, sources, subagent preferences and action. Delivery adds status
 (`requested`, `prepared`, `sending`, `sent`, `blocked`, `uncertain`), known arguments,
-observed values, and any mismatch or failure reason. Inspect the returned task and run status
-after an action. An accepted action may still result in Failed or Human Review. Earlier runs
+observed values, and any mismatch or failure reason. `configureTarget` records a planned write,
+`sent` the arguments and `confirmed` the values reported by T3. A missing effort is unknown.
+An explicit null effort means the selection has no reasoning option. A configuration can
+succeed before the message is blocked. A queued message waits for its allocated turn ID.
+An unconfirmed or interleaved turn cannot authorize automatic approval.
+
+Inspect the returned task and run status after an action. An accepted action may still result
+in Failed or Human Review. After a preflight block, an explicit Resume can reuse the definitely
+unsent feedback or fix prompt with the new preferences, as indicated by the failure reason.
+Check uncertain deliveries manually in T3 before taking any retry action. Earlier runs
 have no settings snapshot. Migration `0016_orchestra_agent_settings` adds only nullable JSON
 text columns on boards, tasks and runs. No existing rows are rewritten.
 

@@ -7,6 +7,10 @@ On Windows with T3 Code 0.1.18, the installed command help confirms `thread star
 `thread send` takes the message for the existing thread. See the [capability table and
 verification scope](agent-settings.md#t3-capabilities-and-boundaries) and
 [read-only update checks](agent-settings-windows.md#update-t3-code-independently).
+Advanced selections use the public `orchestrator_capabilities` MCP tool on the local
+T3 server with a short-lived read-only session. The original provider picker, project
+list and settle path keep their existing adapters. The new catalog does not use those
+WebSocket calls. The CLI and MCP write boundaries were tested with disposable fixtures.
 The older spike below can start real turns. It is unnecessary for routine capability checks.
 
 ## Original spike
