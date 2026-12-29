@@ -3,6 +3,7 @@ export * from './graph.ts';
 export * from './overlap.ts';
 export * from './overview.ts';
 export * from './contracts.ts';
+export * from './agentSettings.ts';
 export * from './columns.ts';
 export * from './transitions.ts';
 export * from './threadStatus.ts';

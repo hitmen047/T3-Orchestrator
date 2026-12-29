@@ -74,6 +74,7 @@ export function insertRun(tx: DbOrTx, r: NewRun): RunRow {
     threadRole: r.threadRole,
     marker: r.marker ?? null,
     launch: r.launch ?? null,
+    agentRun: null,
     round: r.round ?? null,
     baselineRunId: r.baselineRunId ?? null,
     t3RunId: r.adopted?.t3RunId ?? null,

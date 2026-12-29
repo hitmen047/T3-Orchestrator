@@ -2,6 +2,8 @@
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type {
   AcceptInto,
+  AgentRunSnapshot,
+  AgentSettings,
   AnyIdeaCategory,
   Attention,
   Category,
@@ -103,6 +105,7 @@ export const boards = sqliteTable('boards', {
   defaultModel: text('default_model'),
   plannerModel: text('planner_model'),
   reviewerModel: text('reviewer_model'),
+  agentSettings: text('orchestra_agent_settings', { mode: 'json' }).$type<AgentSettings>(),
   /** Tasks the AI reviewer passes with a review score below this are approved without you; null = off. */
   autoApproveBelow: integer('auto_approve_below'),
   nextTaskNumber: integer('next_task_number').notNull().default(1),
@@ -250,6 +253,7 @@ export const tasks = sqliteTable(
     runNext: bool('run_next').notNull().default(false),
     providerOverride: text('provider_override'),
     modelOverride: text('model_override'),
+    agentSettings: text('orchestra_agent_settings', { mode: 'json' }).$type<AgentSettings>(),
     lastResult: text('last_result', { mode: 'json' }),
     lastSummary: text('last_summary'),
     lastMessage: text('last_message'),
@@ -300,6 +304,7 @@ export const runs = sqliteTable(
     marker: text('marker'),
     /** How to start the thread (new-thread runs only), so a `starting` run can be resumed after a crash. */
     launch: text('launch', { mode: 'json' }).$type<RunLaunch>(),
+    agentRun: text('orchestra_agent_run', { mode: 'json' }).$type<AgentRunSnapshot>(),
     round: integer('round'),
     baselineRunId: text('baseline_run_id'),
     t3RunId: text('t3_run_id'),

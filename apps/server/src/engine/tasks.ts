@@ -42,6 +42,7 @@ function blankTask(boardId: string, number: number, position: number): TaskRow {
     runNext: false,
     providerOverride: null,
     modelOverride: null,
+    agentSettings: null,
     lastResult: null,
     lastSummary: null,
     lastMessage: null,

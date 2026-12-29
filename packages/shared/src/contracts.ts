@@ -1,5 +1,6 @@
 // zod contracts: agent result blocks (spec §9) and REST request bodies (spec §11.3).
 import { z } from 'zod';
+import { AgentSettings, BoardAgentSettings } from './agentSettings.ts';
 import {
   ACCEPT_INTO,
   ALL_IDEA_CATEGORIES,
@@ -218,6 +219,7 @@ export function formatZodIssues(error: z.ZodError): string[] {
 // ---------------------------------------------------------------------------
 
 export const BoardSettings = z.object({
+  agentSettings: BoardAgentSettings.nullish(),
   autoRun: z.boolean(),
   maxParallel: z.number().int().min(1).max(20),
   acceptInto: z.enum(ACCEPT_INTO),
@@ -394,6 +396,7 @@ export type EditSpecBody = z.infer<typeof EditSpecBody>;
 export const AcceptPlanBody = z.object({ keys: z.array(z.string()).optional() });
 
 export const CreateTaskBody = z.object({
+  agentSettings: AgentSettings.nullish(),
   title: z.string().trim().min(1).max(120),
   description: z.string().default(''),
   acceptanceCriteria: z.array(z.string().min(1)).default([]),
@@ -411,6 +414,7 @@ export type CreateTaskBody = z.infer<typeof CreateTaskBody>;
 
 export const PatchTaskBody = z
   .object({
+    agentSettings: AgentSettings.nullable(),
     title: z.string().trim().min(1).max(120),
     description: z.string(),
     acceptanceCriteria: z.array(z.string().min(1)),

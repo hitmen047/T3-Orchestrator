@@ -447,6 +447,7 @@ export function acceptPlan(ctx: EngineContext, planId: string, keys?: string[]):
         reviewScore: null,
         reviewScoreReason: null,
         skipAiReview: false,
+        agentSettings: null,
         runNext: false,
         providerOverride: null,
         modelOverride: null,

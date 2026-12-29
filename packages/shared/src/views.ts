@@ -31,6 +31,7 @@ import type {
 } from './enums.ts';
 import type { AppSettings, DesignChoice, ImplementResult, PlanAnswer, PlanResult, PlanTask, SpecQuestion } from './contracts.ts';
 import type { MarketingSourceView } from './marketing.ts';
+import type { AgentRunSnapshot, AgentSettings } from './agentSettings.ts';
 import type { ProjectRunView, RunConfig } from './projectRun.ts';
 import type { KnowledgeBuildView } from './knowledge.ts';
 import type { SecurityAuditView, SecurityFindingView, SecurityOpenCounts, SecurityScanView } from './security.ts';
@@ -46,6 +47,8 @@ export interface HealthView {
 
 /** A model a T3 provider offers (from T3's server config). */
 export interface T3ModelView {
+  effort?: { id: string; values: string[] };
+  unavailable?: boolean;
   slug: string;
   name: string;
   /** The provider's own default model. */
@@ -65,6 +68,8 @@ export interface T3ProviderView {
 
 /** GET /api/t3/models: the providers enabled in T3 Code and their models, in T3's order. */
 export interface T3ModelCatalogView {
+  /** Null when help could not be read. */
+  capabilities?: { startOptions: boolean | null; configure: boolean | null; configureOptions: boolean | null };
   /** T3's default provider (its default model selection); null when T3 names none. */
   defaultProvider: string | null;
   providers: T3ProviderView[];
@@ -110,6 +115,7 @@ export interface BoardCounts {
 }
 
 export interface BoardView {
+  agentSettings?: AgentSettings | null;
   id: string;
   name: string;
   slug: string;
@@ -202,6 +208,7 @@ export interface DesignSummaryView {
 }
 
 export interface TaskView {
+  agentSettings?: AgentSettings | null;
   id: string;
   boardId: string;
   number: number;
@@ -370,6 +377,7 @@ export interface BoardIdeasView {
 }
 
 export interface RunView {
+  agentRun?: AgentRunSnapshot | null;
   id: string;
   kind: RunKind;
   threadId: string | null;

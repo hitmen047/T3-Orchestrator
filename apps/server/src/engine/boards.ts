@@ -118,6 +118,7 @@ export async function createBoard(ctx: EngineContext, body: CreateBoardBody): Pr
     securityAutoScan: false,
     contextAutoBuild: true,
     contextInPrompts: true,
+    agentSettings: null,
     ...defaults,
     ...stripUndefined(settings),
     nextTaskNumber: 1,
