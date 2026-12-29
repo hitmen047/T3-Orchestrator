@@ -151,6 +151,8 @@ export interface AgentSelection {
 export interface AgentRunSnapshot {
   requested: ResolvedAgent;
   subagents?: ResolvedSubagents;
+  /** An independent review applies to the executor turn that was current when it was queued. */
+  reviewTarget?: { threadId: string; runId: string | null };
   action: 'start' | 'configure' | 'continue';
   changes?: AgentField[];
   /** Only acknowledge the pending legacy reset captured by this turn. */

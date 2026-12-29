@@ -403,6 +403,22 @@ describe('failures and recovery', () => {
     expect(h.task(task.id).lastMessage).toContain('busy');
   });
 
+  it('does not overwrite a manual account change between the selection read and configure', async () => {
+    const task = await humanReview();
+    patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'medium' } });
+    const read = h.fake.threadSelection.bind(h.fake);
+    vi.spyOn(h.fake, 'threadSelection').mockImplementationOnce(async (id) => {
+      const selection = await read(id);
+      h.fake.get(id).detail.providerInstanceId = 'codex-work';
+      return selection;
+    });
+    await runAction(h.ctx, task.id, 'request-changes', { text: 'review' });
+    expect(calls('configure')).toHaveLength(0);
+    expect(calls('send')).toHaveLength(0);
+    expect(h.fake.get(task.threadId!).detail.providerInstanceId).toBe('codex-work');
+    expect(h.task(task.id).lastMessage).toContain('selection changed');
+  });
+
   it('admits one of two concurrent sends and never duplicates configuration', async () => {
     const task = await humanReview();
     patchTask(h.ctx, task.id, { agentSettings: { executorEffort: 'low' } });
@@ -481,6 +497,46 @@ describe('failures and recovery', () => {
     patchTask(h.ctx, task.id, { agentSettings: { skipAiReview: false } });
     await expect(runAction(h.ctx, task.id, 'rerun-review', {})).rejects.toMatchObject({ status: 409 });
     expect(calls('start')).toHaveLength(2);
+  });
+
+  it('retains a conflicting first observation even when a later selection read matches', async () => {
+    h = await setup({ board: { agentSettings: reviewer, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    const show = h.fake.show.bind(h.fake);
+    let reported = false;
+    vi.spyOn(h.fake, 'show').mockImplementation(async (id, opts) => {
+      const data = await show(id, opts);
+      if (!reported && id !== h.task(task.id).threadId) {
+        reported = true;
+        data.thread = { ...data.thread, providerInstanceId: 'wrong' };
+      }
+      return data;
+    });
+    await h.finish(task.id, implDone());
+    await h.finish(task.id, reviewPass(1));
+    expect(reported).toBe(true);
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ mismatch: true, confirmed: { provider: 'wrong' } });
+  });
+
+  it.each(['pass', 'fix'])('rejects a stale %s if the executor has moved on during AI review', async (outcome) => {
+    const settings = outcome === 'pass' ? reviewer : executor;
+    h = await setup({ board: { agentSettings: settings, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    await h.finish(task.id, implDone());
+    const executorId = h.task(task.id).threadId!;
+    h.fake.externalRun(executorId);
+    h.fake.finishRun(executorId, implDone('later work'));
+    await h.finish(task.id, outcome === 'pass' ? reviewPass(1) : reviewChanges());
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(h.runsOf(task.id).at(-1)?.agentRun).toMatchObject({ interleaved: true, reason: expect.stringContaining('executor') });
+    expect(calls('send')).toHaveLength(0);
+    await h.tick();
+    await runAction(h.ctx, task.id, 'rerun-review', {});
+    await h.finish(task.id, reviewPass(1));
+    expect(h.task(task.id).stage).toBe('done');
   });
 
   it('never links a late advanced thread to a legacy Retry fresh that did not reach T3', async () => {
@@ -586,7 +642,7 @@ describe('failures and recovery', () => {
     expect(calls('send')).toHaveLength(1);
   });
 
-  it.each(['account', 'effort', 'unchanged'])('tracks a queued ID across restart even with identical messages and checks %s on dequeue', async (change) => {
+  it.each(['account', 'effort', 'conflicting reads', 'unchanged'])('tracks a queued ID across restart even with identical messages and checks %s on dequeue', async (change) => {
     const task = await humanReview();
     const id = task.threadId!;
     const send = h.fake.send.bind(h.fake);
@@ -603,6 +659,10 @@ describe('failures and recovery', () => {
     expect(h.openRun(task.id)?.status).toBe('starting');
     const thread = h.fake.get(id);
     if (change === 'account') thread.detail.providerInstanceId = 'codex-work';
+    if (change === 'conflicting reads') {
+      vi.spyOn(h.fake, 'threadSelection').mockResolvedValueOnce(await h.fake.threadSelection(id));
+      thread.detail.model = 'another-model';
+    }
     if (change === 'effort') thread.options = [{ id: 'reasoningEffort', value: 'low' }];
     h.fake.finishRun(id, implDone('result of the other turn'));
     await recoverStartingRun(h.ctx, queued);

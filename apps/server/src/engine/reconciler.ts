@@ -16,7 +16,7 @@ import { childLog } from '../log.ts';
 import { isNotFound, prStateOf, prUrlOf, T3CliError, type ThreadDetail, type ThreadMessage } from '../t3/T3Client.ts';
 import { errorMessage, newId, nowIso } from '../util.ts';
 import { autoApprove } from './actions.ts';
-import { firstTurnId, needsTurnIdentity, recordAgentRun } from './agentRuns.ts';
+import { firstTurnId, needsTurnIdentity, recordAgentRun, reviewedExecutor } from './agentRuns.ts';
 import { backgroundLabel } from './background.ts';
 import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
@@ -605,10 +605,25 @@ export class Reconciler {
     const scorePatch = { reviewScore: score, reviewScoreReason: review.humanReview?.reason.trim() || null };
     const payload = { verdict: review.verdict, findings: review.findings.length, blocking: blocking.length, round, summary: review.summary, score };
 
+    const below = board.autoApproveBelow;
+    const autoCandidate = blocking.length === 0 && below != null && score != null && score < below;
+    // Read the diff before the final T3 check. Do not yield between accepting a verified pass
+    // and applying the board's existing approval policy.
+    let checked: ThreadDetail | undefined;
+    if (run.agentRun?.reviewTarget) {
+      if (autoCandidate) await refreshDiffStat(ctx, task.id);
+      checked = await reviewedExecutor(ctx, task, run.agentRun.reviewTarget);
+      if (!checked) {
+        const reason = 'Could not confirm the reviewed executor turn. Check for new work in T3 and re-run AI review when idle.';
+        recordAgentRun(ctx, run, { interleaved: true, reason });
+        return failReview('failed', reason, parsed.raw);
+      }
+    }
+
     if (blocking.length === 0) {
       const r = transition(ctx, task.id, { type: 'review.pass' }, { runId: run.id, actor: 'reconciler', payload, patch: scorePatch, also: storeFindings });
       if (!r.ok) return storeFindings(ctx.db);
-      const auto = await this.tryAutoApprove(r.task, board, score, run.id);
+      const auto = autoCandidate ? await this.tryAutoApprove(r.task, score, below, run) : 'skipped';
       if (auto === 'approved') return;
       await this.afterHumanReview(r.task, run.id, auto === 'failed' ? `AI passed ${score}/10, auto-approve failed` : 'AI passed');
       return;
@@ -619,7 +634,7 @@ export class Reconciler {
     let threadOk = false;
     if (task.fixRound < board.maxFixRounds && task.threadId) {
       try {
-        const { thread: tt } = await ctx.t3.show(task.threadId, { messages: 1 });
+        const tt = checked ?? (await ctx.t3.show(task.threadId, { messages: 1 })).thread;
         baseline = tt.latestRunId;
         itemCount = tt.itemCount;
         threadOk = true;
@@ -795,11 +810,15 @@ export class Reconciler {
    * (merges it like the Approve button, so dependent tasks can start). A failed attempt (merge
    * conflict, dirty root checkout, …) is logged and the task stays with the user.
    */
-  private async tryAutoApprove(task: TaskRow, board: BoardRow, score: number | null, runId: string): Promise<'approved' | 'failed' | 'skipped'> {
-    const below = board.autoApproveBelow;
-    if (below == null || score == null || score >= below) return 'skipped';
+  private async tryAutoApprove(task: TaskRow, score: number, below: number, run: RunRow): Promise<'approved' | 'failed' | 'skipped'> {
     const { ctx } = this;
-    await refreshDiffStat(ctx, task.id); // before the merge empties the branch's diff against base
+    const runId = run.id;
+    if (run.agentRun?.reviewTarget) {
+      const current = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get();
+      if (current?.autoApproveBelow !== below || !current.aiReview || task.skipAiReview) return 'skipped';
+    } else {
+      await refreshDiffStat(ctx, task.id);
+    }
     try {
       await autoApprove(ctx, task.id, score, below);
       log.info({ taskId: task.id, score, below }, 'auto-approved');
