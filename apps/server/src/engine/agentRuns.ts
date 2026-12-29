@@ -1,12 +1,12 @@
 // Capture the request in the run transaction. Subsequent I/O uses that snapshot, never live board fields.
 import {
-  affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, subagentIssue, threadStatusGroup,
+  affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, resolveAgentSettings, resolveSubagents, runOrdinal, subagentIssue, threadStatusGroup,
   type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
 } from '@t3-orchestra/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { boards, runs, tasks, type RunRow } from '../db/schema.ts';
 import { nextThreadSelection, observedSelection, verifySelection } from '../t3/agentOptions.ts';
-import type { StartThreadOptions, ThreadDetail } from '../t3/T3Client.ts';
+import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
 
 function executorPrompt(prompt: string, s: ResolvedSubagents): string {
@@ -51,7 +51,8 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
     row.agentRun.previousEffort = { provider: last.provider, model: last.model, effortKey: last.effortKey };
   }
   if (row.launch) row.launch = { ...row.launch, provider: requested.provider, model: requested.model };
-  if (row.launch && row.marker && guardedSend(row)) {
+  if (row.launch && row.marker && (guardedSend(row) || row.threadRole === 'review' || task.attempt > 1 ||
+      row.launch.title.length >= 80 || /[\r\n]/.test(row.launch.title))) {
     // A late response to an earlier attempt must not be linked to a new Retry fresh.
     // The Windows cmd fallback makes T3 derive an 80-character title from the first line.
     const title = row.launch.title.replace(/\s+/g, ' ').trim();
@@ -105,6 +106,19 @@ export function guardedSend(run: RunRow) {
 
 function reasoningKey(catalog: T3ModelCatalogView, selection: AgentSelection) {
   return catalog.providers.find((p) => p.id === selection.provider)?.models.find((m) => m.slug === selection.model)?.effort?.id;
+}
+
+export function needsTurnIdentity(run: RunRow) {
+  return !!run.agentRun && (run.threadRole === 'review' || guardedSend(run));
+}
+
+/** A recovered title identifies the thread only. Never treat a later manual turn as its first prompt. */
+export function firstTurnId(run: RunRow, messages: ThreadMessage[]): string | null {
+  const first = messages.find((m) => m.role === 'user');
+  if (!run.launch || !first?.runId || (runOrdinal(first.runId) ?? 1) !== 1) return null;
+  const prompt = run.promptText.trim();
+  const text = first.text.trim();
+  return text === prompt || text === run.launch.title + '\n\n' + prompt ? first.runId : null;
 }
 
 async function freshCatalog(ctx: EngineContext, ...models: (string | null | undefined)[]): Promise<T3ModelCatalogView> {

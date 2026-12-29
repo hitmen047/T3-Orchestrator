@@ -411,7 +411,7 @@ export function parseStartOutput(json: unknown): { threadId: string; runId?: str
   const o = (json ?? {}) as Record<string, unknown>;
   const thread = (o.thread ?? o) as Record<string, unknown>;
   const threadId = (thread.threadId ?? thread.id ?? o.threadId) as string | undefined;
-  if (typeof threadId !== 'string') throw new T3CliError({ message: 'thread start output has no threadId', code: 'EJSON', stdout: JSON.stringify(json) });
+  if (typeof threadId !== 'string') throw new T3CliError({ message: 'thread start output has no threadId', code: 'EJSON' });
   const link = (thread.link ?? o.link) as string | undefined;
   return { threadId, runId: pickRunId(o), link: typeof link === 'string' ? link : undefined };
 }

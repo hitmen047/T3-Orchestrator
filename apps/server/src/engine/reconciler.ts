@@ -16,7 +16,7 @@ import { childLog } from '../log.ts';
 import { isNotFound, prStateOf, prUrlOf, T3CliError, type ThreadDetail, type ThreadMessage } from '../t3/T3Client.ts';
 import { errorMessage, newId, nowIso } from '../util.ts';
 import { autoApprove } from './actions.ts';
-import { guardedSend, recordAgentRun } from './agentRuns.ts';
+import { firstTurnId, needsTurnIdentity, recordAgentRun } from './agentRuns.ts';
 import { backgroundLabel } from './background.ts';
 import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
@@ -867,13 +867,18 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
   let lastRunId: string | null = null;
   // A background wake can legitimately produce a later run without a new user prompt.
   // A later user turn must never supply a result block for our executor or reviewer.
-  const guarded = !!run.agentRun && !!run.t3RunId && (run.threadRole === 'review' || guardedSend(run));
-  const first = guarded ? messages.findIndex((m) => m.runId === run.t3RunId) : 0;
-  if (first < 0 && messages.length) return { texts: [], cut: null, interleaved: true };
+  const guarded = needsTurnIdentity(run);
+  const id = run.t3RunId ?? (guarded ? firstTurnId(run, messages) : null);
+  const first = guarded ? messages.findIndex((m) => m.runId === id) : 0;
+  if (guarded && (!id || first < 0)) return { texts: [], cut: null, interleaved: true };
+  let userTurns = 0;
   for (let i = Math.max(0, first); i < messages.length; i++) {
     const m = messages[i]!;
-    if (guarded && m.role === 'user' && m.runId !== run.t3RunId) {
-      return { texts: [], cut: null, interleaved: true };
+    if (guarded && m.role === 'user') {
+      userTurns++;
+      if (m.runId !== id || (run.threadRole === 'review' && userTurns > 1)) {
+        return { texts: [], cut: null, interleaved: true };
+      }
     }
     const o = runOrdinal(m.runId) ?? Infinity;
     if (o <= baseOrd) continue;

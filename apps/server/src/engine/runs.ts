@@ -36,7 +36,10 @@ import { addEvent, AppError, emitBoard, emitIdeaBatch, emitInsightChat, emitInsi
 import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
-import { acknowledgeAgentReset, captureAgentRun, confirmDelayedSend, confirmStart, guardedSend, prepareAgentRun, recordAgentRun } from './agentRuns.ts';
+import {
+  acknowledgeAgentReset, captureAgentRun, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
+  prepareAgentRun, recordAgentRun,
+} from './agentRuns.ts';
 
 const log = childLog('runs');
 
@@ -175,7 +178,8 @@ export async function recoverStartingRun(ctx: EngineContext, pending: RunRow): P
       return;
     }
     const state = run.agentRun?.status;
-    if (state === 'prepared' || state === 'blocked' || (state === 'requested' && (run.threadId || guardedSend(run)))) {
+    const uniqueMarker = run.marker?.endsWith(' ' + run.id.slice(0, 8));
+    if (state === 'prepared' || state === 'blocked' || (state === 'requested' && (run.threadId || guardedSend(run) || uniqueMarker))) {
       const reason = run.agentRun?.reason ?? 'Interrupted before delivery. Check the thread settings in T3 before trying again.';
       recordAgentRun(ctx, run, { status: 'blocked', reason });
       failRunStart(ctx, run, reason);
@@ -215,7 +219,8 @@ async function recoverStart(ctx: EngineContext, run: RunRow, err: unknown): Prom
       .filter(Boolean),
   );
   const found = list
-    .filter((t) => run.marker && t.title.includes(run.marker) && Date.parse(t.createdAt) >= since && !linked.has(t.threadId))
+    .filter((t) => run.marker && (run.agentRun ? t.title.endsWith(run.marker) : t.title.includes(run.marker))
+      && Date.parse(t.createdAt) >= since && !linked.has(t.threadId))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   if (found) {
     log.info({ runId: run.id, threadId: found.threadId }, 'found thread by marker');
@@ -288,6 +293,8 @@ async function recoverSend(ctx: EngineContext, run: RunRow, err: unknown): Promi
 }
 
 async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3RunId: string | null, link: string | null) {
+  const guarded = needsTurnIdentity(run);
+  if (guarded && (runOrdinal(t3RunId) ?? 1) > 1) t3RunId = null;
   // Keep the acknowledgement durable while show / configure --json is in flight. On restart
   // we can finish linking by ID even if the user has already changed the thread's title.
   if (run.agentRun && !run.threadId) {
@@ -295,7 +302,9 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
   }
   let detail: ThreadDetail | null = null;
   try {
-    detail = (await ctx.t3.show(threadId, { messages: 1 })).thread;
+    const result = await ctx.t3.show(threadId, { messages: guarded && !t3RunId ? 50 : 1 });
+    detail = result.thread;
+    if (guarded && !t3RunId) t3RunId = firstTurnId(run, result.messages);
   } catch (err) {
     log.warn({ runId: run.id, err: errorMessage(err) }, 'show after start failed');
   }
@@ -303,7 +312,10 @@ async function linkThread(ctx: EngineContext, run: RunRow, threadId: string, t3R
   const threadLink = detail?.link ?? link;
   ctx.db.transaction((tx) => {
     tx.update(runs)
-      .set({ threadId, status: 'active', error: null, threadLink, startItemCount: detail?.itemCount ?? null, t3RunId: t3RunId ?? detail?.latestRunId ?? null })
+      .set({
+        threadId, status: 'active', error: null, threadLink, startItemCount: detail?.itemCount ?? null,
+        t3RunId: guarded ? t3RunId : t3RunId ?? detail?.latestRunId ?? null,
+      })
       .where(eq(runs.id, run.id))
       .run();
     if (run.threadRole === 'task' && run.taskId) {

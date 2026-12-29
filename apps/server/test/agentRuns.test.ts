@@ -413,6 +413,22 @@ describe('failures and recovery', () => {
     expect(calls('start')).toHaveLength(2);
   });
 
+  it('never links a late advanced thread to a legacy Retry fresh that did not reach T3', async () => {
+    h = await setup({ board: { aiReview: false, agentSettings: executor } });
+    const task = h.newTask({ title });
+    h.fake.failNextStart = { afterCreate: true };
+    vi.spyOn(h.fake, 'list').mockResolvedValueOnce([]);
+    await runAction(h.ctx, task.id, 'start', {});
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: null });
+    await patchBoard(h.ctx, h.board.id, { agentSettings: null });
+    h.fake.failNextStart = { afterCreate: false };
+    await runAction(h.ctx, task.id, 'retry-fresh', {});
+    const attempts = h.runsOf(task.id);
+    expect(attempts[0]!.marker).not.toBe(attempts[1]!.marker);
+    expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: null });
+    expect(calls('start')).toHaveLength(2);
+  });
+
   it('recovers long multiline executor and review titles clipped to the first 80 characters', async () => {
     h = await setup({ board: { agentSettings: { ...executor, ...reviewer } } });
     const task = h.newTask({ title: 'Длинная строка\n' + 'Поворот 🐍 '.repeat(9) });
@@ -534,6 +550,44 @@ describe('failures and recovery', () => {
     await h.tick();
     expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
     expect(h.runsOf(task.id).at(-1)?.agentRun?.interleaved).toBe(true);
+  });
+
+  it.each(['lost-start', 'no-id', 'no-id-or-show'])('cannot take a later pass for a recovered review (%s)', async (failure) => {
+    h = await setup({ board: { agentSettings: reviewer, autoApproveBelow: 5, mergeStrategy: 'manual' } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    const start = h.fake.startThread.bind(h.fake);
+    vi.spyOn(h.fake, 'startThread').mockImplementationOnce(async (args) => {
+      const { threadId } = await start(args);
+      h.fake.finishRun(threadId, reviewChanges());
+      h.fake.externalRun(threadId, 'other request');
+      h.fake.finishRun(threadId, reviewPass(1));
+      if (failure === 'lost-start') throw new T3CliError({ code: 'ETIMEDOUT', timedOut: true, message: 'timeout' });
+      if (failure === 'no-id-or-show') vi.spyOn(h.fake, 'show').mockRejectedValueOnce(new Error('show unavailable'));
+      return { threadId };
+    });
+    await h.finish(task.id, implDone());
+    await h.tick();
+    const review = h.runsOf(task.id).find((r) => r.threadRole === 'review')!;
+    expect(review.t3RunId ?? '').not.toMatch(/:ordinal:2$/);
+    expect(review.agentRun?.interleaved).toBe(true);
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', stageReason: 'review_failed', reviewScore: null });
+    expect(calls('start')).toHaveLength(2);
+  });
+
+  it('can recover the original review after losing the start ID and initial thread read', async () => {
+    h = await setup({ board: { agentSettings: reviewer } });
+    const task = h.newTask({ title });
+    await runAction(h.ctx, task.id, 'start', {});
+    const start = h.fake.startThread.bind(h.fake);
+    vi.spyOn(h.fake, 'startThread').mockImplementationOnce(async (args) => {
+      const { threadId } = await start(args);
+      vi.spyOn(h.fake, 'show').mockRejectedValueOnce(new Error('show unavailable'));
+      return { threadId };
+    });
+    await h.finish(task.id, implDone());
+    await h.finish(task.id, reviewPass(3));
+    expect(h.task(task.id)).toMatchObject({ stage: 'human_review', reviewScore: 3 });
   });
 
   it('keeps a background wake that has no new user prompt in the same review', async () => {
