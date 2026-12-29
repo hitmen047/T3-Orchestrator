@@ -98,7 +98,7 @@ describe('prompt rendering', () => {
     });
     expect(out).toContain('task #7 of the board "B"');
     expect(out).toContain('## Task: Add <thing>');
-    expect(out).toMatch(/- one\r?\n- two/);
+    expect(out).toContain('- one\n- two');
     expect(out).toContain('- #3 Dep: did stuff');
     expect(out).toContain('```t3orchestra-result');
     expect(out).not.toMatch(/\n{3,}/);

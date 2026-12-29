@@ -32,7 +32,8 @@ export async function gitRepo(dir: string): Promise<string> {
 }
 
 export async function setup(o: { board?: Partial<CreateBoardBody> } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 't3orchestra-test-'));
+  // Git reports the long Windows path even when TEMP uses an 8.3 alias.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 't3orchestra-test-')));
   const repo = await gitRepo(path.join(tmp, 'repo'));
   const fake = new FakeT3Client({ autoplay: false });
   const db = openDb(':memory:');

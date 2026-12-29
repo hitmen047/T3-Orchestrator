@@ -61,7 +61,8 @@ export class PromptStore {
       const o = path.join(this.overrideDir, `${name}.md`);
       if (fs.existsSync(o)) return fs.readFileSync(o, 'utf8');
     }
-    return fs.readFileSync(path.join(this.builtinDir, `${name}.md`), 'utf8');
+    // Keep the shipped templates identical across Git checkouts with and without autocrlf.
+    return fs.readFileSync(path.join(this.builtinDir, `${name}.md`), 'utf8').replace(/\r\n/g, '\n');
   }
 
   render(name: TemplateName, view: Record<string, unknown>): string {
