@@ -22,10 +22,12 @@ export function cliCapabilities(start: string | null, configure: string | null, 
   const has = (help: string, flag: string) => new RegExp(`^\\s*--${flag}(?:\\s|$)`, 'm').test(help);
   const readable = (help: string | null, command: string): help is string =>
     !!help && help.includes(`thread ${command}`) && has(help, 'json');
+  const startSelection = readable(start, 'start') ? has(start, 'provider') && has(start, 'model') : null;
   const canConfigure = readable(configure, 'configure') ? has(configure, 'provider') && has(configure, 'model')
     : thread && /^\s*start\s/m.test(thread) && !/^\s*configure\s/m.test(thread) ? false : null;
   return {
-    startOptions: readable(start, 'start') ? has(start, 'option') && has(start, 'provider') && has(start, 'model') : null,
+    startSelection,
+    startOptions: startSelection && start ? has(start, 'option') : startSelection,
     configure: canConfigure,
     configureOptions: canConfigure && configure ? has(configure, 'option') : canConfigure,
   };

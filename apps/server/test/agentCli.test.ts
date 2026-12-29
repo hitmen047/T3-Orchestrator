@@ -20,10 +20,13 @@ it('keeps only advertised levels of one known reasoning control', () => {
 
 it('distinguishes missing flags, missing commands and unknown capabilities', () => {
   const help = 't3 thread start\r\n  --provider string\r\n  --model string\r\n  --json\r\n';
-  expect(cliCapabilities(help, null, '  start   Start\n  send    Send')).toEqual({ startOptions: false, configure: false, configureOptions: false });
-  expect(cliCapabilities(null, null, null)).toEqual({ startOptions: null, configure: null, configureOptions: null });
+  expect(cliCapabilities(help, null, '  start   Start\n  send    Send')).toEqual({ startSelection: true, startOptions: false, configure: false, configureOptions: false });
+  expect(cliCapabilities(null, null, null)).toEqual({ startSelection: null, startOptions: null, configure: null, configureOptions: null });
   expect(cliCapabilities(help + '--option string', help.replace('start', 'configure'), null)).toEqual({
-    startOptions: true, configure: true, configureOptions: false,
+    startSelection: true, startOptions: true, configure: true, configureOptions: false,
+  });
+  expect(cliCapabilities(help.replace('--model', '--other') + '--option string', null, null)).toMatchObject({
+    startSelection: false, startOptions: false,
   });
 });
 
@@ -84,7 +87,7 @@ else if (args[1] === 'show') {
   const messages = [{ role: 'assistant', runId: 'r1', text: fs.readFileSync(file('result'), 'utf8') }];
   console.log(JSON.stringify({ thread, messages }));
 }
-else if (args[1] === 'send') console.log(JSON.stringify({ runId: 'r2' }));
+else if (args[1] === 'send') console.log(fs.existsSync(file('receipt')) ? fs.readFileSync(file('receipt'), 'utf8') : JSON.stringify({ runId: 'r2' }));
 else if (args[1] === 'start') console.log(JSON.stringify({ threadId: 'mcp:abc', runId: 'r1' }));
 else process.exit(2);
 `;
@@ -144,7 +147,7 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
   }, 15_000);
 
   it('passes the first turn once, verifies configure and uses stdin for every prompt', async () => {
-    expect(await client.capabilities()).toEqual({ startOptions: true, configure: true, configureOptions: true });
+    expect(await client.capabilities()).toEqual({ startSelection: true, startOptions: true, configure: true, configureOptions: true });
     const project = path.join(dir, 'проект с пробелами', 'папка/'.repeat(60), 'src');
     const message = 'Юникод & %HOME% "abc"\n--provider wrong\n' + 'з'.repeat(40_000);
     const first = { project, message, title: '#1: обзор & тест', provider: 'work:1', model: 'team/model' };
@@ -173,6 +176,15 @@ describe('installed CLI launcher contract with a disposable replacement', () => 
     for (const model of ['--wait', ' --env', 'a\n--flag', 'a\0b']) {
       await expect(client.startThread({ ...first, model })).rejects.toThrow(/Invalid T3/);
     }
+  });
+
+  it('never substitutes a different active or latest turn for a missing send receipt', async () => {
+    for (const delivery of ['started', 'queued']) {
+      fs.writeFileSync(path.join(dir, 'receipt'), JSON.stringify({ delivery, activeRunId: 'another', latestRunId: 'latest' }));
+      expect(await client.send('t1', 'check')).toEqual({ delivery, runId: undefined });
+    }
+    fs.writeFileSync(path.join(dir, 'receipt'), JSON.stringify({ latestRunId: 'old-fallback' }));
+    expect(await client.send('t1', 'check')).toEqual({ delivery: 'unconfirmed', runId: 'old-fallback' });
   });
 
   it('keeps account diagnostics out of errors that could reach Activity or logs', async () => {

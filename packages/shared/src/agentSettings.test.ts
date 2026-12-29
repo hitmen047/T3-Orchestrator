@@ -7,7 +7,7 @@ import {
 const board = { defaultProvider: 'shared', defaultModel: 'base', reviewerModel: 'critic' };
 const catalog: T3ModelCatalogView = {
   defaultProvider: 'a',
-  capabilities: { startOptions: true, configure: true, configureOptions: true },
+  capabilities: { startSelection: true, startOptions: true, configure: true, configureOptions: true },
   providers: [
     { id: 'a', name: 'Codex', status: 'ready', models: [
       { slug: 'mini', name: 'Mini', hidden: false, isDefault: false },
@@ -79,6 +79,18 @@ describe('agent settings', () => {
     expect(checkAgent(next({}), { ...catalog, capabilities: undefined }, 'configure').error).toContain('configure');
     expect(checkAgent(next({}), undefined, 'start').error).toContain('catalog');
     expect(checkAgent(next({ executorEffort: PROVIDER_DEFAULT }), catalog, 'start')).toEqual({ provider: 'a', model: 'full' });
+  });
+
+  it('requires confirmed first-turn flags for an explicit pair even without a reasoning option', () => {
+    const pair = resolveAgentSettings(board, { agentSettings: { executorProvider: 'a', executorModel: 'mini' } }, 'task');
+    for (const startSelection of [false, null]) {
+      const stale = { ...catalog, capabilities: { ...catalog.capabilities!, startSelection, startOptions: false } };
+      expect(checkAgent(pair, stale, 'start').error).toContain('--provider');
+      expect(checkAgent(pair, stale, 'configure').error).toBeUndefined();
+      expect(checkAgent(pair, stale, 'instruction').error).toBeUndefined();
+    }
+    const old = { ...catalog, capabilities: { ...catalog.capabilities!, startOptions: false } };
+    expect(checkAgent(pair, old, 'start').error).toBeUndefined();
   });
 
   it('distinguishes an explicit reset, a manual T3 choice and changes to another role', () => {

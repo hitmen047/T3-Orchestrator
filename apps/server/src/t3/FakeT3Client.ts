@@ -265,7 +265,7 @@ export class FakeT3Client implements T3Client {
     const model = (slug: string, name: string, isDefault = false, hidden = false) => ({ slug, name, isDefault, hidden });
     return {
       defaultProvider: 'claudeAgent',
-      capabilities: { startOptions: true, configure: true, configureOptions: true },
+      capabilities: { startSelection: true, startOptions: true, configure: true, configureOptions: true },
       providers: [
         {
           id: 'claudeAgent',

@@ -321,7 +321,7 @@ describe('failures and recovery', () => {
       const index = h.fake.threads.size;
       const t = h.newTask({ title, agentSettings: settings });
       if (t.number === 1) read.mockResolvedValueOnce({ providers: [], defaultProvider: null });
-      if (t.number === 2) read.mockResolvedValueOnce({ ...catalog, capabilities: { startOptions: false, configure: false, configureOptions: false } });
+      if (t.number === 2) read.mockResolvedValueOnce({ ...catalog, capabilities: { startSelection: true, startOptions: false, configure: false, configureOptions: false } });
       await runAction(h.ctx, t.id, 'start', {});
       expect(h.runsOf(t.id)[0]!.agentRun?.status).toBe('blocked');
       expect(h.fake.threads.size).toBe(index);
@@ -337,7 +337,7 @@ describe('failures and recovery', () => {
     expect(h.task(task.id)).toMatchObject({ stage: 'failed', threadId: task.threadId, worktreePath: task.worktreePath });
     expect(h.runsOf(task.id).at(-1)?.agentRun?.status).toBe('blocked');
     const catalog = await h.fake.modelCatalog();
-    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValueOnce({ ...catalog, capabilities: { startOptions: true, configure: false, configureOptions: false } });
+    vi.spyOn(h.fake, 'modelCatalog').mockResolvedValueOnce({ ...catalog, capabilities: { startSelection: true, startOptions: true, configure: false, configureOptions: false } });
     await runAction(h.ctx, task.id, 'resume', {});
     expect(calls('configure')).toHaveLength(1);
     expect(calls('send')).toHaveLength(0);

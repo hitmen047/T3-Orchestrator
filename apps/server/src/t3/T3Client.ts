@@ -52,7 +52,6 @@ export interface ThreadMessage {
   role: string;
   runId: string | null;
   text: string;
-  creationSource?: string;
 }
 
 export interface SendResult {
@@ -221,7 +220,6 @@ export function normalizeMessages(raw: unknown): ThreadMessage[] {
     const o = (m ?? {}) as Record<string, unknown>;
     return {
       role: str(o.role) ?? 'unknown', runId: str(o.runId), text: str(o.text) ?? '',
-      ...(typeof o.creationSource === 'string' && { creationSource: o.creationSource }),
     };
   });
 }

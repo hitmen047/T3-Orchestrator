@@ -234,6 +234,9 @@ export function checkAgent(
       return fail(`Reasoning “${effort}” is not offered for ${account.id} / ${entry.slug}. Choose a listed level or Provider default.`);
     }
   }
+  if (action === 'start' && !agent.legacy && !caps?.startSelection) {
+    return fail('Cannot confirm --provider and --model support for thread start. Check the T3 CLI or reset the selection.');
+  }
   return { provider: account.id, model: entry.slug, ...(effort && { effort, effortKey: entry.effort!.id }) };
 }
 

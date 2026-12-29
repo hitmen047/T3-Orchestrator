@@ -237,7 +237,7 @@ export class CliT3Client implements T3Client {
     const out = await this.exec(['thread', 'send', '--json', threadId, '-'], { stdin: message, timeoutMs: WRITE_TIMEOUT_MS });
     const json = this.parseJson(out, 'thread send') as Record<string, unknown>;
     return {
-      runId: json.delivery === 'queued' ? (typeof json.runId === 'string' ? json.runId : undefined) : pickRunId(json),
+      runId: typeof json.runId === 'string' ? json.runId : json.delivery === undefined ? pickRunId(json) : undefined,
       // Old responses may name the most recent turn on the thread, not necessarily our message.
       delivery: typeof json.delivery === 'string' ? json.delivery : typeof json.runId === 'string' ? undefined : 'unconfirmed',
     };

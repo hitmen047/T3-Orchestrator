@@ -71,7 +71,12 @@ export interface T3ProviderView {
 /** GET /api/t3/models: the providers enabled in T3 Code and their models, in T3's order. */
 export interface T3ModelCatalogView {
   /** Null when help could not be read. */
-  capabilities?: { startOptions: boolean | null; configure: boolean | null; configureOptions: boolean | null };
+  capabilities?: {
+    startSelection: boolean | null;
+    startOptions: boolean | null;
+    configure: boolean | null;
+    configureOptions: boolean | null;
+  };
   /** T3's default provider (its default model selection); null when T3 names none. */
   defaultProvider: string | null;
   providers: T3ProviderView[];

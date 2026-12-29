@@ -117,7 +117,7 @@ describe('agent settings API', () => {
     expect(read).toHaveBeenCalledWith(true, ['gpt-5.5', 'custom/large']);
     await call('GET', '/api/t3/agent-models?model=--wait', undefined, 400);
     await call('GET', '/api/t3/agent-models?' + 'model=x&'.repeat(7), undefined, 400);
-    expect(catalog.capabilities).toMatchObject({ startOptions: true, configure: true, configureOptions: true });
+    expect(catalog.capabilities).toMatchObject({ startSelection: true, startOptions: true, configure: true, configureOptions: true });
     const levels = (id: string) => catalog.providers.find((p) => p.id === id)?.models.find((m) => m.slug === 'gpt-5.5')?.effort;
     expect(levels('codex')).toMatchObject({ id: 'reasoningEffort', values: expect.arrayContaining(['low', 'high']) });
     expect(levels('codex-work')).toEqual({ id: 'reasoningEffort', values: ['medium', 'high'] });
@@ -229,12 +229,12 @@ describe('agent settings API', () => {
     await h.finish(task.id, implDone());
     const catalog = await h.fake.agentCatalog();
     const read = vi.spyOn(h.fake, 'agentCatalog').mockResolvedValue({
-      ...catalog, capabilities: { startOptions: false, configure: true, configureOptions: true },
+      ...catalog, capabilities: { startSelection: true, startOptions: false, configure: true, configureOptions: true },
     });
     await call('PATCH', route, { agentSettings: { executorEffort: 'medium' } });
     expect(read).toHaveBeenCalledWith(false, ['gpt-5.5']);
     await call('POST', `${board}/tasks`, { title: 'New thread', agentSettings: { executorEffort: 'medium' } }, 400);
-    read.mockResolvedValue({ ...catalog, capabilities: { startOptions: true, configure: true, configureOptions: false } });
+    read.mockResolvedValue({ ...catalog, capabilities: { startSelection: true, startOptions: true, configure: true, configureOptions: false } });
     await call('PATCH', route, { agentSettings: { executorEffort: 'low' } }, 400);
     expect(h.task(task.id).agentSettings?.executorEffort).toBe('medium');
     await call('POST', route + '/actions/request-changes', { text: 'Blocked' }, 200);
