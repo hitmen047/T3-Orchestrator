@@ -17,7 +17,7 @@ export interface Launcher {
 }
 
 /** Arguments accepted in cmd.exe fallback mode: ids, slugs, refs, and paths without cmd metacharacters. */
-export const SAFE_ARG = /^[A-Za-z0-9._\-/:\\ ]+$/;
+export const SAFE_ARG = /^[\p{L}\p{N}._\-/:\\ @+=~#]+$/u;
 
 export interface ParsedCmd {
   exe: string;
@@ -88,7 +88,7 @@ export function resolveLauncher(o: { t3Home: string; cliPath?: string | null }):
 /** Builds the final argv. In cmd mode every argument must pass SAFE_ARG and is quoted if it has spaces. */
 export function buildArgs(launcher: Launcher, args: string[]): string[] {
   if (launcher.kind === 'direct') return [...launcher.prefixArgs, ...args];
-  for (const a of args) {
+  for (const a of [launcher.cliPath, ...args]) {
     if (!SAFE_ARG.test(a)) throw new Error(`refusing to pass argument through cmd.exe: ${JSON.stringify(a)}`);
   }
   const quoted = [launcher.cliPath, ...args].map((a) => (a.includes(' ') ? `"${a}"` : a));

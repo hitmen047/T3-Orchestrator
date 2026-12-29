@@ -6,6 +6,7 @@ import { childLog } from '../log.ts';
 import { sleep } from '../util.ts';
 import type { T3ModelCatalogView } from '@t3-orchestra/shared';
 import { buildArgs, resolveLauncher, type Launcher } from './launcher.ts';
+import { cliCapabilities, parseThreadSelection, selectionArgs, verifySelection, type ThreadSelection } from './agentOptions.ts';
 import {
   normalizeBackgroundWork,
   normalizeDetail,
@@ -62,6 +63,8 @@ export class CliT3Client implements T3Client {
   resetLauncher(): void {
     this.launcher = null;
     this.launcherError = null;
+    this.catalog = null;
+    this.shell = null;
   }
 
   private ensureLauncher(): Launcher | null {
@@ -194,7 +197,8 @@ export class CliT3Client implements T3Client {
       args.push('--title', o.title);
     }
     const selection = await this.selectionFor(o.provider, o.model);
-    if (selection) args.push('--provider', selection.provider, '--model', selection.model);
+    if (o.effort && !selection) throw new Error('A reasoning level requires an account and model.');
+    if (selection) args.push(...selectionArgs({ ...selection, options: o.effort ? [o.effort] : [] }));
     if (o.worktree) args.push('--worktree', o.worktree.baseRef, '--branch', o.worktree.branch);
     args.push(o.project, '-');
     const out = await this.exec(args, { stdin: message, timeoutMs: WRITE_TIMEOUT_MS });
@@ -217,6 +221,35 @@ export class CliT3Client implements T3Client {
     const out = await this.exec(['thread', 'send', '--json', threadId, '-'], { stdin: message, timeoutMs: WRITE_TIMEOUT_MS });
     const json = this.parseJson(out, 'thread send') as Record<string, unknown>;
     return { runId: pickRunId(json) };
+  }
+
+  async threadSelection(threadId: string): Promise<ThreadSelection> {
+    return this.configure(threadId);
+  }
+
+  async configureThread(threadId: string, selection: ThreadSelection): Promise<ThreadSelection> {
+    const applied = await this.configure(threadId, selection);
+    verifySelection(selection, applied);
+    // A separate read catches clients that merely echo the input, including a reset that didn't stick.
+    const confirmed = await this.threadSelection(threadId);
+    verifySelection(selection, confirmed);
+    return confirmed;
+  }
+
+  private async configure(threadId: string, selection?: ThreadSelection): Promise<ThreadSelection> {
+    if (!threadId || threadId.startsWith('-')) throw new Error('Invalid T3 thread id.');
+    const args = ['thread', 'configure', '--json', ...(selection ? selectionArgs(selection) : []), threadId];
+    try {
+      const out = await this.exec(args, { timeoutMs: selection ? WRITE_TIMEOUT_MS : READ_TIMEOUT_MS });
+      return parseThreadSelection(this.parseJson(out, 'thread configure'));
+    } catch (err) {
+      // Never persist raw model options or errors containing a complete selection.
+      const timedOut = err instanceof T3CliError && err.timedOut;
+      throw new T3CliError({
+        message: `T3 thread configure ${timedOut ? 'timed out' : 'failed'}. Check the account, model and thread in T3 Code.`,
+        code: timedOut ? 'ETIMEDOUT' : 'ECONFIGURE', timedOut,
+      });
+    }
   }
 
   async show(threadId: string, o: { messages?: number } = {}): Promise<{ thread: ThreadDetail; messages: ThreadMessage[] }> {
@@ -256,10 +289,19 @@ export class CliT3Client implements T3Client {
     );
   }
 
-  /** From T3's WebSocket API (the CLI cannot list providers), cached for a minute. */
-  modelCatalog(): Promise<T3ModelCatalogView> {
-    if (this.catalog && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.value;
-    const value = this.withWsSession(['orchestration:read'], async (origin, token) => normalizeModelCatalog(await getServerConfig({ origin, token })));
+  /** Check the installed launcher, independently of the server version. No writes or provider calls. */
+  async capabilities(): Promise<NonNullable<T3ModelCatalogView['capabilities']>> {
+    const help = (...args: string[]) => this.exec(['thread', ...args, '--help'], { timeoutMs: 8_000 }).catch(() => null);
+    const [start, configure] = await Promise.all([help('start'), help('configure')]);
+    return cliCapabilities(start, configure, configure ? null : await help());
+  }
+
+  /** Augment Orchestra's existing model catalog. Explicit refresh also re-reads a replaced Windows shim. */
+  modelCatalog(refresh = false): Promise<T3ModelCatalogView> {
+    if (!refresh && this.catalog && Date.now() - this.catalog.at < CATALOG_TTL_MS) return this.catalog.value;
+    this.launcher = null;
+    const source = this.withWsSession(['orchestration:read'], async (origin, token) => normalizeModelCatalog(await getServerConfig({ origin, token })));
+    const value = Promise.all([source, this.capabilities()]).then(([catalog, capabilities]) => ({ ...catalog, capabilities }));
     const entry = { at: Date.now(), value };
     this.catalog = entry;
     value.catch(() => {

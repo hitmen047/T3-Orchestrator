@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import type { T3ModelCatalogView } from '@t3-orchestra/shared';
 import { execa } from 'execa';
 import { slugify } from '../util.ts';
+import type { ModelOption, ThreadSelection } from './agentOptions.ts';
 import {
   T3CliError,
   type BackgroundTask,
@@ -27,6 +28,7 @@ import {
 
 interface FakeThread {
   detail: ThreadDetail;
+  options?: ModelOption[];
   project: string;
   messages: ThreadMessage[];
   /** Messages sent while a run was active; each becomes the next run. */
@@ -79,6 +81,7 @@ export class FakeT3Client implements T3Client {
   /** Test hooks: make the next start/send throw (after optionally creating the thread). */
   failNextStart: null | { afterCreate: boolean } = null;
   failNextSend: null | { afterSend: boolean } = null;
+  failNextConfigure = false;
   /** Test hook: make the next backgroundWork() fail like a dropped `/ws` connection. */
   failNextBackground = false;
   calls: Array<{ op: string; args: unknown }> = [];
@@ -131,6 +134,7 @@ export class FakeT3Client implements T3Client {
       updatedAt: now,
     };
     const t: FakeThread = { detail, project: o.project, messages: [{ role: 'user', runId, text: o.message }], queue: [], timers: [] };
+    t.options = o.effort ? [o.effort] : [];
     this.threads.set(id, t);
     this.noteProject(o.project);
 
@@ -146,6 +150,27 @@ export class FakeT3Client implements T3Client {
     if (fail?.afterCreate) throw new T3CliError({ message: 'fake start timed out', code: 'ETIMEDOUT', timedOut: true });
     if (this.opts.autoplay) this.play(t, o.message);
     return { threadId: id, runId, link: detail.link ?? undefined };
+  }
+
+  async threadSelection(threadId: string): Promise<ThreadSelection> {
+    this.ensureHealthy();
+    this.calls.push({ op: 'selection', args: { threadId } });
+    const t = this.get(threadId);
+    return { provider: t.detail.providerInstanceId!, model: t.detail.model!, options: structuredClone(t.options ?? []) };
+  }
+
+  async configureThread(threadId: string, selection: ThreadSelection): Promise<ThreadSelection> {
+    this.calls.push({ op: 'configure', args: { threadId, ...selection } });
+    this.ensureHealthy();
+    const t = this.get(threadId);
+    if (this.failNextConfigure || t.detail.activeRunId) {
+      this.failNextConfigure = false;
+      throw new T3CliError({ message: 'Fake T3 could not configure this thread', code: 1 });
+    }
+    t.detail.providerInstanceId = selection.provider;
+    t.detail.model = selection.model;
+    t.options = structuredClone(selection.options);
+    return this.threadSelection(threadId);
   }
 
   async send(threadId: string, message: string): Promise<{ runId?: string }> {
@@ -233,19 +258,26 @@ export class FakeT3Client implements T3Client {
     const model = (slug: string, name: string, isDefault = false, hidden = false) => ({ slug, name, isDefault, hidden });
     return {
       defaultProvider: 'claudeAgent',
+      capabilities: { startOptions: true, configure: true, configureOptions: true },
       providers: [
         {
           id: 'claudeAgent',
           name: 'Claude',
           status: 'ready',
           models: [
-            model('claude-opus-5-5', 'Claude Opus 5.5', true),
+            { ...model('claude-opus-5-5', 'Claude Opus 5.5', true), effort: { id: 'effort', values: ['medium', 'high', 'max'] } },
             model('claude-sonnet-5-5', 'Claude Sonnet 5.5'),
             model('claude-haiku-5-5', 'Claude Haiku 5.5'),
             model('claude-opus-4-8', 'Claude Opus 4.8', false, true),
           ],
         },
-        { id: 'codex', name: 'Codex', status: 'ready', models: [model('gpt-5.5', 'GPT-5.5', true), model('gpt-5.5-mini', 'GPT-5.5 Mini')] },
+        { id: 'codex', name: 'Codex', status: 'ready', models: [
+          { ...model('gpt-5.5', 'GPT-5.5', true), effort: { id: 'reasoningEffort', values: ['low', 'medium', 'high', 'xhigh'] } },
+          { ...model('gpt-5.5-mini', 'GPT-5.5 Mini'), effort: { id: 'reasoningEffort', values: ['low', 'medium'] } },
+        ] },
+        { id: 'codex-work', name: 'Codex', status: 'ready', models: [
+          { ...model('gpt-5.5', 'GPT-5.5', true), effort: { id: 'reasoningEffort', values: ['medium', 'high'] } },
+        ] },
       ],
     };
   }
