@@ -52,6 +52,8 @@ export function usePatchBoard() {
   return useMutation({
     mutationFn: ({ board, patch }: { board: BoardView; patch: PatchBoardBody }) => api.patchBoard(board.id, patch),
     onMutate: ({ board, patch }) => {
+      // A partial agent patch cannot stand in for the board's saved defaults.
+      if (patch.agentSettings !== undefined) return;
       applyBoard(qc, { ...board, ...patch } as BoardView);
       return { prev: board };
     },

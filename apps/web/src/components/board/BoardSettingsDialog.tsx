@@ -1,11 +1,12 @@
-import type { BoardSettings, BoardView, PatchBoardBody } from '@t3-orchestra/shared';
+import { mergeAgentSettings, type BoardSettings, type BoardView, type PatchBoardBody } from '@t3-orchestra/shared';
 import { Archive, BookOpenText, Download, History, ShieldExclamationPoint } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { useArchiveBoard, useBoardProjectCheck, useImportFromT3, usePatchBoard } from '@/api/boards';
 import { api } from '@/api/client';
-import { BoardSettingsFields, boardSettingsOf } from '@/components/BoardSettingsFields';
+import { agentPatch } from '@/components/AgentSettingsFields';
+import { BoardSettingsFields, boardSettingsOf, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
@@ -101,7 +102,12 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
       setBriefBase(board.brief);
     }
   }, [board.brief]);
-  const [settings, setSettings] = useState<BoardSettings>(() => boardSettingsOf(board));
+  const [settings, setSettings] = useState<Partial<BoardSettings>>({});
+  const edited = {
+    ...boardSettingsOf(board),
+    ...settings,
+    agentSettings: mergeAgentSettings(board.agentSettings, settings.agentSettings),
+  };
 
   const branches = useMemo(() => {
     const list = check.data?.branches ?? [];
@@ -115,7 +121,10 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
     if (brief !== briefBase) out.brief = brief;
     const current = boardSettingsOf(board);
     for (const k of Object.keys(settings) as Array<keyof BoardSettings>) {
-      if (settings[k] !== current[k]) (out as Record<string, unknown>)[k] = settings[k];
+      if (k === 'agentSettings') {
+        const patch = agentPatch(current.agentSettings, settings.agentSettings ?? {});
+        if (Object.keys(patch).length) out.agentSettings = patch;
+      } else if (settings[k] !== current[k]) (out as Record<string, unknown>)[k] = settings[k];
     }
     return out;
   }, [name, baseBranch, brief, briefBase, settings, board]);
@@ -152,10 +161,10 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
   };
 
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <DialogHeader>
         <DialogTitle>Board settings</DialogTitle>
-        <DialogDescription className="font-mono text-xs">{board.projectPath}</DialogDescription>
+        <DialogDescription className="font-mono text-xs break-all">{board.projectPath}</DialogDescription>
       </DialogHeader>
 
       <RuntimeModeWarning mode={board.observedRuntimeMode} />
@@ -188,9 +197,9 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
         <ImportRow board={board} onView={onViewContext} />
       </Field>
 
-      <div className="rounded-md border border-border px-3">
-        <BoardSettingsFields mode="change" value={settings} onChange={(p) => setSettings((s) => ({ ...s, ...p }))} />
-      </div>
+      <fieldset disabled={patch.isPending} className="min-w-0 rounded-md border border-border px-3">
+        <BoardSettingsFields mode="change" value={edited} onChange={(p) => setSettings((s) => editBoardSettings(s, p))} />
+      </fieldset>
 
       <DialogFooter className="items-center">
         <div className="mr-auto flex gap-1">

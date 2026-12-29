@@ -183,6 +183,10 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
           Mark done
         </ActionButton>,
       );
+      if (!board.aiReview || task.skipAiReview) {
+        overflow.push(discard);
+        break;
+      }
       const rerun = {
         label: 'Re-run AI review',
         icon: <Sparkles />,

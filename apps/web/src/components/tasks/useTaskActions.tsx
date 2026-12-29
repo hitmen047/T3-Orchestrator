@@ -87,7 +87,9 @@ async function showOptimistic(qc: QueryClient, task: TaskView, action: TaskActio
   if (stage === 'implementing') next.activeRun = null;
   next.column = columnFor(next);
   applyTask(qc, next);
-  return next;
+  // TanStack can structurally share fields by rebuilding the object. Roll back that exact
+  // cached version on rejection, leaving a newer SSE update alone.
+  return cachedTask(qc, next) ?? next;
 }
 
 /** Sends the action (then the drop position) and applies the result; on failure rolls `optimistic` back and rethrows. */

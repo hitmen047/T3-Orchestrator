@@ -10,7 +10,7 @@ import { readString, writeString } from '@/lib/storage';
 type Run = ReturnType<typeof useTaskActions>['run'];
 
 /** "Message the agent…" with Send / Request changes / Resume (spec §14.3). */
-export function Composer({ task, run }: { task: TaskView; run: Run }) {
+export function Composer({ task, run, disabled }: { task: TaskView; run: Run; disabled?: boolean }) {
   const draftKey = `composer:${task.id}`;
   const [text, setTextState] = useState(() => readString(draftKey) ?? '');
   const setText = (v: string) => {
@@ -21,14 +21,14 @@ export function Composer({ task, run }: { task: TaskView; run: Run }) {
   const requesting = useActionPending(task.id, 'request-changes');
   const resuming = useActionPending(task.id, 'resume');
   const retrying = useActionPending(task.id, 'retry-fresh');
-  const busy = sending || requesting || resuming || retrying;
+  const busy = disabled || sending || requesting || resuming || retrying;
   const failed = task.stage === 'failed';
   const empty = !text.trim();
 
   const send = async (action: TaskAction) => {
     const body = action === 'resume' ? { note: text.trim() || undefined } : { text: text.trim() };
     const ok = await run(task, action, body, action === 'retry-fresh' ? { confirm: true } : {});
-    if (ok && action !== 'retry-fresh') setText('');
+    if (ok && ok.stage !== 'failed' && action !== 'retry-fresh') setText('');
   };
 
   return (
@@ -47,10 +47,14 @@ export function Composer({ task, run }: { task: TaskView; run: Run }) {
         className="min-h-14 bg-background"
       />
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className="mr-auto hidden items-center gap-1 text-2xs text-muted-foreground sm:flex">
-          <Kbd>Ctrl</Kbd>
-          <Kbd>Enter</Kbd> {failed ? 'send' : 'request changes'}
-        </span>
+        {disabled ? (
+          <span className="mr-auto text-xs text-warning">Save or cancel overrides first.</span>
+        ) : (
+          <span className="mr-auto hidden items-center gap-1 text-2xs text-muted-foreground sm:flex">
+            <Kbd>Ctrl</Kbd>
+            <Kbd>Enter</Kbd> {failed ? 'send' : 'request changes'}
+          </span>
+        )}
         <Button size="sm" variant="secondary" disabled={empty || busy} onClick={() => void send('send-message')}>
           {sending ? <Spinner className="size-3.5" /> : <Send />}
           Send

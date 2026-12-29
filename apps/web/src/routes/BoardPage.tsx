@@ -312,6 +312,7 @@ export function BoardPage() {
 
       {num !== null && (
         <TaskDrawer
+          key={`${board.id}:${num}`}
           board={board}
           task={drawerTask}
           loading={tasksQ.isLoading}

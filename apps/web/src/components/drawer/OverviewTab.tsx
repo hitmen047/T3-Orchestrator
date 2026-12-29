@@ -12,21 +12,19 @@ import { CircleCheck, ExternalLink, GitPullRequest, Pencil, Unlink } from 'lucid
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useBoardPlans } from '@/api/plans';
-import { useT3Models } from '@/api/settings';
 import { usePatchTask } from '@/api/tasks';
 import { useOptionalBoardContext } from '@/components/board/BoardContext';
 import { planPath, planTitle } from '@/components/plans/model';
 import { DepsPicker } from '@/components/DepsPicker';
 import { CommitInput } from '@/components/fields';
 import { Markdown } from '@/components/Markdown';
-import { ModelSelect, modelsOf, ProviderSelect } from '@/components/ModelSelect';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
 import { absoluteTime, relativeTime } from '@/lib/time';
 import { cn, splitLines, splitList } from '@/lib/utils';
 import { stageLabel } from '@/lib/stage';
+import { AgentOverrides, type AgentEdits } from './AgentOverrides';
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
@@ -118,13 +116,12 @@ function Prop({ label, children }: { label: string; children: ReactNode }) {
 
 const opts = <T extends string>(values: readonly T[]) => values.map((v) => ({ value: v, label: v }));
 
-export function OverviewTab({ task, board, tasks }: { task: TaskDetailView | TaskView; board: BoardView; tasks: TaskView[] }) {
+export function OverviewTab({ task, board, tasks, edits }: { task: TaskDetailView | TaskView; board: BoardView; tasks: TaskView[]; edits: AgentEdits }) {
   const patch = usePatchTask();
   const editable = task.stage === 'backlog' || task.stage === 'ready';
   const milestones = useOptionalBoardContext()?.milestones ?? [];
   const plan = useBoardPlans(board.id).data?.find((p) => p.id === task.planId);
   const save = (p: PatchTaskBody) => patch.mutate({ task, patch: p });
-  const catalog = useT3Models().data;
 
   const graph = useMemo(() => tasks.map((t) => ({ key: t.id, dependsOn: t.deps.map((d) => d.id) })), [tasks]);
   const depOptions = useMemo(
@@ -246,13 +243,13 @@ export function OverviewTab({ task, board, tasks }: { task: TaskDetailView | Tas
 
       <section>
         <SectionTitle>Details</SectionTitle>
-        <dl className="grid grid-cols-[8.5rem_1fr] items-center gap-x-3">
+        <dl className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] items-center gap-x-3 sm:grid-cols-[8.5rem_minmax(0,1fr)]">
           {milestones.length > 0 && (
             <Prop label="Milestone">
               {task.stage !== 'discarded' ? (
                 <Select
                   size="sm"
-                  className="w-64"
+                  className="max-w-64"
                   value={task.milestoneId ?? 'none'}
                   onValueChange={(v) => save({ milestoneId: v === 'none' ? null : v })}
                   options={[
@@ -267,21 +264,21 @@ export function OverviewTab({ task, board, tasks }: { task: TaskDetailView | Tas
           )}
           <Prop label="Category">
             {editable ? (
-              <Select size="sm" className="w-40" value={task.category} onValueChange={(category) => save({ category })} options={opts(CATEGORIES)} />
+              <Select size="sm" className="max-w-40" value={task.category} onValueChange={(category) => save({ category })} options={opts(CATEGORIES)} />
             ) : (
               task.category
             )}
           </Prop>
           <Prop label="Complexity">
             {editable ? (
-              <Select size="sm" className="w-40" value={task.complexity} onValueChange={(complexity) => save({ complexity })} options={opts(COMPLEXITIES)} />
+              <Select size="sm" className="max-w-40" value={task.complexity} onValueChange={(complexity) => save({ complexity })} options={opts(COMPLEXITIES)} />
             ) : (
               task.complexity
             )}
           </Prop>
           <Prop label="Priority">
             {editable ? (
-              <Select size="sm" className="w-40" value={task.priority} onValueChange={(priority) => save({ priority })} options={opts(PRIORITIES)} />
+              <Select size="sm" className="max-w-40" value={task.priority} onValueChange={(priority) => save({ priority })} options={opts(PRIORITIES)} />
             ) : (
               task.priority
             )}
@@ -350,43 +347,7 @@ export function OverviewTab({ task, board, tasks }: { task: TaskDetailView | Tas
 
       <section>
         <SectionTitle>Overrides</SectionTitle>
-        <dl className="grid grid-cols-[8.5rem_1fr] items-center gap-x-3 gap-y-1.5">
-          <dt className="text-xs text-muted-foreground">Provider</dt>
-          <dd>
-            <ProviderSelect
-              size="sm"
-              className="max-w-64"
-              value={task.providerOverride}
-              noneLabel="Board default"
-              onChange={(providerOverride) => {
-                // Drop a model override the new provider doesn't offer.
-                const offered = catalog && modelsOf(catalog, providerOverride ?? board.defaultProvider);
-                const keep = !offered || !task.modelOverride || offered.some((m) => m.slug === task.modelOverride);
-                save(keep ? { providerOverride } : { providerOverride, modelOverride: null });
-              }}
-            />
-          </dd>
-          <dt className="text-xs text-muted-foreground">Model</dt>
-          <dd>
-            <ModelSelect
-              size="sm"
-              className="max-w-64"
-              provider={task.providerOverride ?? board.defaultProvider}
-              value={task.modelOverride}
-              noneLabel={task.providerOverride && task.providerOverride !== board.defaultProvider ? 'Provider default' : 'Board default'}
-              onChange={(modelOverride) => save({ modelOverride })}
-            />
-          </dd>
-          <dt className="text-xs text-muted-foreground">Skip AI review</dt>
-          <dd className="flex items-center gap-2">
-            <Switch
-              checked={task.skipAiReview}
-              disabled={!board.aiReview}
-              onCheckedChange={(skipAiReview) => save({ skipAiReview })}
-            />
-            {!board.aiReview && <span className="text-xs text-muted-foreground">AI review is off for this board</span>}
-          </dd>
-        </dl>
+        <AgentOverrides task={task} board={board} edits={edits} />
       </section>
     </div>
   );

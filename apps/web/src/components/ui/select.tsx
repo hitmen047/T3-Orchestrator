@@ -66,6 +66,7 @@ export function SelectItem({ className, children, ...props }: ComponentProps<typ
 export interface SelectOption<V extends string> {
   value: V;
   label: ReactNode;
+  disabled?: boolean;
 }
 
 /** Compact controlled select. Radix forbids '' as an item value, so use a sentinel for "none". */
@@ -97,7 +98,7 @@ export function Select<V extends string>({
       </SelectTrigger>
       <SelectContent>
         {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
+          <SelectItem key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </SelectItem>
         ))}

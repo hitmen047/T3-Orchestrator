@@ -30,6 +30,7 @@ import { isTypingTarget } from '@/lib/hotkeys';
 import { ATTENTION_LABELS, LANE_LABELS, LANE_STYLE, laneFor, reasonLabel } from '@/lib/stage';
 import { cn, firstLine } from '@/lib/utils';
 import { ActivityTab } from './ActivityTab';
+import { AgentSaveActions, useAgentOverrides, type AgentEdits } from './AgentOverrides';
 import { Composer } from './Composer';
 import { OverviewTab } from './OverviewTab';
 import { ReviewTab } from './ReviewTab';
@@ -53,7 +54,10 @@ interface Props {
 }
 
 export function TaskDrawer(props: Props) {
-  const { task, order, onNavigate } = props;
+  const { task, order } = props;
+  const edits = useAgentOverrides(task);
+  const onNavigate = (to: TaskView) => void edits.leave(() => props.onNavigate(to));
+  const onClose = () => void edits.leave(props.onClose);
   const contentRef = useRef<HTMLDivElement>(null);
   const index = task ? order.findIndex((t) => t.id === task.id) : -1;
   const prev = index > 0 ? order[index - 1] : undefined;
@@ -71,7 +75,7 @@ export function TaskDrawer(props: Props) {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         ref={contentRef}
         tabIndex={-1}
@@ -93,7 +97,7 @@ export function TaskDrawer(props: Props) {
         }}
       >
         {task ? (
-          <DrawerBody {...props} task={task} prev={prev} next={next} />
+          <DrawerBody {...props} task={task} prev={prev} next={next} edits={edits} onNavigate={onNavigate} onClose={onClose} />
         ) : (
           <div className="flex flex-col gap-3 p-5">
             <D.Title className="sr-only">Task #{props.num}</D.Title>
@@ -167,9 +171,10 @@ function DrawerBody({
   onClose,
   onNavigate,
   run,
+  edits,
   prev,
   next,
-}: Props & { task: TaskView; prev?: TaskView; next?: TaskView }) {
+}: Props & { task: TaskView; edits: AgentEdits; prev?: TaskView; next?: TaskView }) {
   const { openDesigns } = useBoardContext();
   const detail = useTaskDetail(task.id);
   const merged = detail.data ? { ...detail.data, ...task } : null;
@@ -179,7 +184,7 @@ function DrawerBody({
   const link = currentThreadLink(task);
   const reason = reasonLabel(task.stageReason);
   const defaultTab: DrawerTab = task.stage === 'human_review' || task.stage === 'done' ? 'review' : 'overview';
-  const activeTab = tab ?? defaultTab;
+  const activeTab = tab ?? (edits.locked ? 'overview' : defaultTab);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Reset scroll when switching tasks.
@@ -261,7 +266,9 @@ function DrawerBody({
 
         <div className="mt-3 flex items-start gap-2 pb-3">
           <div className="min-w-0 flex-1">
-            <StageActions task={task} board={board} run={run} onEdit={() => onTabChange('overview')} />
+            {edits.locked ? <AgentSaveActions edits={edits} /> : (
+              <StageActions task={task} board={board} run={run} onEdit={() => onTabChange('overview')} />
+            )}
           </div>
           {task.worktreePath && task.stage !== 'discarded' && (
             <div className="flex shrink-0 items-center gap-1.5">
@@ -301,7 +308,7 @@ function DrawerBody({
               </p>
               <p className="text-xs text-muted-foreground">Pick one or combine several; it builds your choice next.</p>
             </div>
-            <Button size="sm" onClick={() => openDesigns(task)}>
+            <Button size="sm" disabled={edits.locked} onClick={() => openDesigns(task)}>
               <Palette />
               Pick a design
             </Button>
@@ -327,7 +334,7 @@ function DrawerBody({
               <span className="font-medium text-destructive">Merging conflicted with {board.baseBranch}; the merge was aborted.</span>{' '}
               Update branch asks the agent to merge {board.baseBranch} into its branch and resolve the conflicts.
             </p>
-            <Button size="sm" variant="warning" onClick={() => void run(task, 'update-branch')}>
+            <Button size="sm" disabled={edits.locked} variant="warning" onClick={() => void run(task, 'update-branch')}>
               <RefreshCw />
               Update branch
             </Button>
@@ -366,17 +373,19 @@ function DrawerBody({
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 scrollbar-thin">
         <TabsContent value="overview">
-          <OverviewTab key={task.id} task={merged ?? task} board={board} tasks={tasks} />
+          <OverviewTab key={task.id} task={merged ?? task} board={board} tasks={tasks} edits={edits} />
         </TabsContent>
         <TabsContent value="activity">
           <ActivityTab task={merged} />
         </TabsContent>
         <TabsContent value="review">
-          <ReviewTab key={task.id} task={task} detail={merged} board={board} run={run} />
+          <fieldset className="min-w-0" disabled={edits.locked}>
+            <ReviewTab key={task.id} task={task} detail={merged} board={board} run={run} />
+          </fieldset>
         </TabsContent>
       </div>
 
-      {showComposer && <Composer key={task.id} task={task} run={run} />}
+      {showComposer && <Composer key={task.id} task={task} run={run} disabled={edits.locked} />}
     </Tabs>
   );
 }

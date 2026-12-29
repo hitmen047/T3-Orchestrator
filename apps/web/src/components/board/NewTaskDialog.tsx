@@ -2,6 +2,8 @@ import {
   CATEGORIES,
   COMPLEXITIES,
   PRIORITIES,
+  mergeAgentSettings,
+  type AgentSettings,
   type BoardView,
   type Category,
   type Complexity,
@@ -14,9 +16,9 @@ import { toast } from 'sonner';
 import { errorMessage } from '@/api/client';
 import { useMilestones } from '@/api/milestones';
 import { useCreateTask } from '@/api/tasks';
+import { AgentSettingsFields } from '@/components/AgentSettingsFields';
 import { DepsPicker } from '@/components/DepsPicker';
 import { Field } from '@/components/fields';
-import { ModelSelect } from '@/components/ModelSelect';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input, Kbd, Textarea } from '@/components/ui/input';
@@ -55,7 +57,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
   const [category, setCategory] = useState<Category>('feature');
   const [priority, setPriority] = useState<Priority>('medium');
   const [touches, setTouches] = useState('');
-  const [model, setModel] = useState<string | null>(null);
+  const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
   const milestones = useMilestones(board.id).data ?? [];
   const [milestoneId, setMilestoneId] = useState('none');
 
@@ -66,7 +68,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || create.isPending) return;
     create.mutate(
       {
         title: title.trim(),
@@ -78,7 +80,8 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         priority,
         touches: splitList(touches),
         providerOverride: null,
-        modelOverride: model?.trim() || null,
+        modelOverride: null,
+        agentSettings,
         skipAiReview: false,
         milestoneId: milestones.some((m) => m.id === milestoneId) ? milestoneId : null,
       },
@@ -96,7 +99,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <DialogHeader>
         <DialogTitle>New task</DialogTitle>
         <DialogDescription>Added to the Backlog of {board.name}.</DialogDescription>
@@ -132,7 +135,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         />
       </Field>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Category">
           <Select value={category} onValueChange={setCategory} options={opts(CATEGORIES)} />
         </Field>
@@ -158,26 +161,22 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         </Field>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Touches" hint="Paths or areas, comma separated." htmlFor="nt-touches">
-          <Input
-            id="nt-touches"
-            className="font-mono text-xs"
-            value={touches}
-            onChange={(e) => setTouches(e.target.value)}
-            placeholder="src/auth/, src/routes/login.tsx"
-          />
-        </Field>
-        <Field label="Model override" htmlFor="nt-model">
-          <ModelSelect
-            id="nt-model"
-            mode="change"
-            provider={board.defaultProvider}
-            value={model}
-            noneLabel="Board default"
-            onChange={setModel}
-          />
-        </Field>
+      <Field label="Touches" hint="Paths or areas, comma separated." htmlFor="nt-touches">
+        <Input
+          id="nt-touches"
+          className="font-mono text-xs"
+          value={touches}
+          onChange={(e) => setTouches(e.target.value)}
+          placeholder="src/auth/, src/routes/login.tsx"
+        />
+      </Field>
+      <div className="rounded-md border border-border p-3">
+        <AgentSettingsFields
+          board={board}
+          task={{ complexity, agentSettings, providerOverride: null, modelOverride: null, skipAiReview: false }}
+          onChange={(change) => setAgentSettings((prev) => mergeAgentSettings(prev, change))}
+          disabled={create.isPending}
+        />
       </div>
 
       <DialogFooter className="items-center">

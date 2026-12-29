@@ -162,7 +162,7 @@ export const api = {
   patchSettings: (body: PatchSettings) => patch<AppSettings>('/api/settings', body),
   settingsInfo: () => get<SettingsInfo>('/api/settings/info'),
   testConnection: () => post<HealthView>('/api/settings/test-connection'),
-  t3Models: () => get<T3ModelCatalogView>('/api/t3/models'),
+  t3Models: (refresh = false) => get<T3ModelCatalogView>('/api/t3/models' + (refresh ? '?refresh=1' : '')),
   t3Projects: () => get<T3ProjectView[]>('/api/t3/projects'),
   openPromptsDir: () => post<{ ok: true }>('/api/settings/open-prompts-dir'),
 

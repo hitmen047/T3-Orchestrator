@@ -8,6 +8,7 @@ import { describeEvent } from '@/lib/events';
 import { RUN_KIND_LABELS } from '@/lib/stage';
 import { absoluteTime, formatDuration, relativeTime, toMs } from '@/lib/time';
 import { cn } from '@/lib/utils';
+import { AgentRunDetails } from './AgentRunDetails';
 
 const RUN_STATUS_VARIANT: Record<RunStatus, BadgeProps['variant']> = {
   starting: 'primary',
@@ -101,6 +102,7 @@ function RunItem({ run }: { run: RunView }) {
             </a>
           )}
         </div>
+        {run.agentRun && <AgentRunDetails snapshot={run.agentRun} />}
         {run.summary && <Markdown className="mt-2 text-[13px]">{run.summary}</Markdown>}
         {run.error && (
           <p className="mt-2 rounded border border-destructive/30 bg-destructive/8 px-2 py-1 font-mono text-[11.5px] whitespace-pre-wrap text-destructive">
@@ -115,7 +117,7 @@ function RunItem({ run }: { run: RunView }) {
               </Collapsible>
             )}
             {run.promptText && (
-              <Collapsible label="Prompt sent">
+              <Collapsible label={run.agentRun && run.agentRun.status !== 'sent' ? 'Prepared prompt' : 'Prompt sent'}>
                 <RawBlock text={run.promptText} />
               </Collapsible>
             )}

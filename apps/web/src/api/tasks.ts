@@ -53,17 +53,19 @@ export function usePatchTask() {
       api.patchTask(task.id, patch),
     onMutate: async ({ task, patch }) => {
       await qc.cancelQueries({ queryKey: keys.tasks(task.boardId), exact: true });
+      // Role settings are sparse patches. Wait for the validated server view before enabling Start.
+      if (patch.agentSettings !== undefined) return;
       const optimistic = optimisticPatch(task, patch);
       applyTask(qc, optimistic);
       return { optimistic, task };
     },
-    onError: (err, { silent }, ctx) => {
+    onError: (err, { silent, task }, ctx) => {
       if (ctx) {
         // Roll back only if nothing newer (an SSE push) replaced the optimistic copy.
         const current = qc.getQueryData<TaskView[]>(keys.tasks(ctx.task.boardId))?.find((t) => t.id === ctx.task.id);
         if (current === ctx.optimistic) applyTask(qc, ctx.task);
       }
-      if (!silent) toast.error(`Could not update #${ctx?.task.number ?? ''}`, { description: errorMessage(err) });
+      if (!silent) toast.error(`Could not update #${task.number}`, { description: errorMessage(err) });
     },
     onSuccess: (task) => applyTask(qc, task, { refreshDetail: true }),
   });

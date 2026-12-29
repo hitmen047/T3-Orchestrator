@@ -30,7 +30,7 @@ const TRANSITION_TEXT: Record<string, string> = {
   'review.failed': 'AI review failed',
   'user.rerun_review': 'AI review re-run',
   'user.request_changes': 'changes requested',
-  'user.send_message': 'message sent to the agent',
+  'user.send_message': 'follow-up requested',
   'user.approve': 'approved',
   'auto.approve': 'auto-approved (review score under the limit)',
   'user.update_branch': 'asked the agent to update the branch',

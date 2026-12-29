@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppSettings, HealthView, PatchSettings } from '@t3-orchestra/shared';
+import { mergeAgentSettings, type AppSettings, type HealthView, type PatchSettings } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { api, errorMessage } from './client';
 import { keys } from './keys';
@@ -18,7 +18,18 @@ export function useSettingsInfo() {
 
 /** Providers enabled in T3 Code and their models (the server caches it for a minute too). */
 export function useT3Models() {
-  return useQuery({ queryKey: keys.t3Models, queryFn: api.t3Models, staleTime: 60_000, retry: false });
+  return useQuery({ queryKey: keys.t3Models, queryFn: () => api.t3Models(), staleTime: 60_000, retry: false });
+}
+
+/** Re-check local CLI flags as well as the accounts and models offered by T3. */
+export function useRefreshT3Models() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.t3Models(true),
+    onMutate: () => qc.cancelQueries({ queryKey: keys.t3Models }),
+    onSuccess: (catalog) => qc.setQueryData(keys.t3Models, catalog),
+    onError: (err) => toast.error('Could not refresh T3 models', { description: errorMessage(err) }),
+  });
 }
 
 function mergeSettings(old: AppSettings, patch: PatchSettings): AppSettings {
@@ -26,7 +37,11 @@ function mergeSettings(old: AppSettings, patch: PatchSettings): AppSettings {
     ...old,
     ...patch,
     notifications: { ...old.notifications, ...patch.notifications },
-    boardDefaults: { ...old.boardDefaults, ...patch.boardDefaults },
+    boardDefaults: {
+      ...old.boardDefaults,
+      ...patch.boardDefaults,
+      agentSettings: mergeAgentSettings(old.boardDefaults.agentSettings, patch.boardDefaults?.agentSettings),
+    },
   };
 }
 
@@ -55,6 +70,7 @@ export function useTestConnection() {
     mutationFn: api.testConnection,
     onSuccess: (health: HealthView) => {
       qc.setQueryData(keys.health, health);
+      void qc.invalidateQueries({ queryKey: keys.t3Models });
       if (health.cliFound && health.serverReachable) {
         toast.success('Connected to T3 Code', { description: health.version ? `Version ${health.version}` : undefined });
       } else {

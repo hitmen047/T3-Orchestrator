@@ -4,14 +4,19 @@ import {
   REVIEW_SCORE_MAX,
   REVIEW_SCORE_MIN,
   REVIEW_STRICTNESS,
+  mergeAgentSettings,
   type AcceptInto,
+  type AgentSettings,
   type BoardSettings,
   type MergeStrategy,
   type ReviewStrictness,
 } from '@t3-orchestra/shared';
-import { useT3Models } from '@/api/settings';
+import { useState } from 'react';
+import { usePatchSettings, useT3Models } from '@/api/settings';
+import { AgentSettingsFields, agentPatch } from '@/components/AgentSettingsFields';
 import { FieldRow, NumberInput, SwitchRow } from '@/components/fields';
 import { ModelSelect, modelsOf, ProviderSelect } from '@/components/ModelSelect';
+import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 
 const MERGE_LABELS: Record<MergeStrategy, string> = {
@@ -62,6 +67,39 @@ interface Props {
   hideScheduling?: boolean;
 }
 
+/** New board and Board settings retain nulls until Save, as each null clears a single field. */
+export function editBoardSettings<T extends Partial<BoardSettings>>(before: T, patch: Partial<BoardSettings>): T {
+  return {
+    ...before,
+    ...patch,
+    ...(patch.agentSettings && { agentSettings: { ...before.agentSettings, ...patch.agentSettings } }),
+  };
+}
+
+/** The app defaults page auto-saves scalar fields. Save related settings as a single valid selection. */
+function AgentDefaults({ value }: { value: BoardSettings }) {
+  const [draft, setDraft] = useState<AgentSettings>({});
+  const patch = usePatchSettings();
+  const agentSettings = agentPatch(value.agentSettings, draft);
+  return (
+    <>
+      <AgentSettingsFields
+        board={{ ...value, agentSettings: mergeAgentSettings(value.agentSettings, draft) }}
+        onChange={(change) => setDraft((prev) => ({ ...prev, ...change }))}
+        disabled={patch.isPending}
+      />
+      {(patch.isPending || Object.keys(agentSettings).length > 0) && (
+        <div className="mt-3 flex justify-end gap-1.5">
+          <Button size="xs" variant="ghost" disabled={patch.isPending} onClick={() => setDraft({})}>Cancel</Button>
+          <Button size="xs" disabled={patch.isPending} onClick={() =>
+            patch.mutate({ boardDefaults: { agentSettings } }, { onSuccess: () => setDraft({}) })
+          }>Save agent defaults</Button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Every BoardSettings field (used for board settings, new boards, and app-wide defaults). */
 export function BoardSettingsFields({ value, onChange, mode = 'blur', hideScheduling = false }: Props) {
   const catalog = useT3Models().data;
@@ -77,6 +115,11 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
 
   return (
     <div className="divide-y divide-border">
+      <div className="min-w-0 py-2.5">
+        {mode === 'change' ? (
+          <AgentSettingsFields board={value} onChange={(agentSettings) => onChange({ agentSettings })} />
+        ) : <AgentDefaults value={value} />}
+      </div>
       {!hideScheduling && (
         <>
           <SwitchRow
@@ -154,10 +197,16 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
           options={MERGE_STRATEGIES.map((v) => ({ value: v, label: MERGE_LABELS[v] }))}
         />
       </FieldRow>
-      <FieldRow label="Default provider" hint="The T3 provider for this board's threads. The models below are its models.">
+      <div className="pt-3">
+        <h4 className="text-xs font-semibold">Shared defaults and planner</h4>
+        <p className="mt-1 text-xs text-muted-foreground">
+          The planner and agents set to Shared default use these settings. Change Executor above to affect only task work.
+        </p>
+      </div>
+      <FieldRow label="Default provider" hint="Account for the models below.">
         <ProviderSelect mode={mode} value={value.defaultProvider} noneLabel="Project default" onChange={setProvider} />
       </FieldRow>
-      <FieldRow label="Default model" hint="Model for implementation runs.">
+      <FieldRow label="Default model" hint="Fallback for planning, implementation and review.">
         <ModelSelect
           mode={mode}
           provider={value.defaultProvider}
@@ -175,7 +224,7 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
           onChange={(plannerModel) => onChange({ plannerModel })}
         />
       </FieldRow>
-      <FieldRow label="Reviewer model">
+      <FieldRow label="Reviewer model" hint="Fallback when AI review uses Shared default.">
         <ModelSelect
           mode={mode}
           provider={value.defaultProvider}
@@ -191,6 +240,7 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
 /** Pick the BoardSettings fields out of a BoardView. */
 export function boardSettingsOf(b: BoardSettings): BoardSettings {
   return {
+    agentSettings: b.agentSettings,
     autoRun: b.autoRun,
     maxParallel: b.maxParallel,
     acceptInto: b.acceptInto,

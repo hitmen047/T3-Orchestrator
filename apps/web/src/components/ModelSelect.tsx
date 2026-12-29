@@ -1,6 +1,6 @@
 // Provider and model pickers fed by T3 Code's own provider list. While T3 cannot be reached they
 // fall back to text fields, so a slug can still be typed in.
-import type { T3ModelCatalogView, T3ModelView } from '@t3-orchestra/shared';
+import type { T3ModelCatalogView, T3ModelView, T3ProviderView } from '@t3-orchestra/shared';
 import { useT3Models } from '@/api/settings';
 import { CommitInput } from '@/components/fields';
 import { Select, type SelectOption } from '@/components/ui/select';
@@ -43,6 +43,11 @@ export function ModelSelect({ provider, ...p }: Props & { provider: string | nul
   );
 }
 
+/** Different accounts can have the same display name. */
+export function providerLabel(p: T3ProviderView) {
+  return [p.name, p.name !== p.id && p.id, p.status !== 'ready' && p.status].filter(Boolean).join(' · ');
+}
+
 /** The providers enabled in T3. */
 export function ProviderSelect(p: Props) {
   const q = useT3Models();
@@ -51,7 +56,7 @@ export function ProviderSelect(p: Props) {
   return (
     <Picker
       {...p}
-      options={q.data.providers.map((x) => ({ value: x.id, label: x.status === 'ready' ? x.name : `${x.name} · ${x.status}` }))}
+      options={q.data.providers.map((x) => ({ value: x.id, label: providerLabel(x) }))}
       unknownLabel={(v) => `${v} · not enabled in T3`}
     />
   );

@@ -27,7 +27,7 @@ import {
 import { errorMessage, isApiError } from '@/api/client';
 import { useSettings } from '@/api/settings';
 import type { ProjectValidation } from '@/api/types';
-import { BoardSettingsFields } from '@/components/BoardSettingsFields';
+import { BoardSettingsFields, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -842,9 +842,9 @@ function NewBoardForm({ onDone }: { onDone: () => void }) {
           {!showSettings && <span className="ml-2 truncate text-xs text-muted-foreground">{settingsSummary(settings)}</span>}
         </button>
         {showSettings && (
-          <div className="max-h-[40vh] overflow-y-auto border-t border-border px-3 scrollbar-thin">
-            <BoardSettingsFields mode="change" value={settings} onChange={(p) => setSettings((s) => ({ ...s, ...p }))} />
-          </div>
+          <fieldset disabled={busy} className="max-h-[40vh] min-w-0 overflow-y-auto border-t border-border px-3 scrollbar-thin">
+            <BoardSettingsFields mode="change" value={settings} onChange={(p) => setSettings((s) => editBoardSettings(s, p))} />
+          </fieldset>
         )}
       </div>
 
