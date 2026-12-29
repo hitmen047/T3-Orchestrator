@@ -85,7 +85,7 @@ function AgentDefaults({ value }: { value: BoardSettings }) {
     <>
       <AgentSettingsFields
         board={{ ...value, agentSettings: mergeAgentSettings(value.agentSettings, draft) }}
-        onChange={(change) => setDraft((prev) => ({ ...prev, ...change }))}
+        onChange={(change) => setDraft((prev) => agentPatch(value.agentSettings, { ...prev, ...change }))}
         disabled={patch.isPending}
       />
       {(patch.isPending || Object.keys(agentSettings).length > 0) && (

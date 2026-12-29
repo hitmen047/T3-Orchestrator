@@ -198,7 +198,12 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
       </Field>
 
       <fieldset disabled={patch.isPending} className="min-w-0 rounded-md border border-border px-3">
-        <BoardSettingsFields mode="change" value={edited} onChange={(p) => setSettings((s) => editBoardSettings(s, p))} />
+        <BoardSettingsFields mode="change" value={edited} onChange={(p) => setSettings((s) => {
+          const next = editBoardSettings(s, p);
+          // Reverting a field releases it to later SSE updates from another editor.
+          if (p.agentSettings) next.agentSettings = agentPatch(board.agentSettings, next.agentSettings ?? {});
+          return next;
+        })} />
       </fieldset>
 
       <DialogFooter className="items-center">

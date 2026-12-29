@@ -298,6 +298,9 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const trivial = task?.complexity === 'trivial' && board.skipReviewForTrivial;
   const review = checkAgent(reviewer, catalog, 'start');
   const subError = subagentIssue(subs, catalog);
+  const inactiveSubError = subs.mode !== 'instruction' && (raw.subagentProvider || raw.subagentModel || raw.subagentEffort)
+    ? checkAgent(subs, catalog, 'instruction').error : null;
+  const inactiveReviewError = disabledReview && (raw.reviewerProvider || raw.reviewerModel || raw.reviewerEffort) && review.error;
   return (
     <fieldset disabled={disabled} className="@container grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -376,6 +379,22 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           {retry?.error && <p>Retry fresh · {retry.error}</p>}
           {subError && <p>Subagents · {subError}</p>}
           {!disabledReview && review.error && <p>AI review · {review.error}</p>}
+          {inactiveSubError && (
+            <div>
+              <p>Inactive subagent preferences · {inactiveSubError} Choose Agent instruction to edit them.</p>
+              <Button size="xs" variant="outline" onClick={() => onChange({ subagentProvider: null, subagentModel: null, subagentEffort: null })}>
+                Reset subagent selection
+              </Button>
+            </div>
+          )}
+          {inactiveReviewError && (
+            <div>
+              <p>Inactive reviewer preferences · {inactiveReviewError} Enable review to edit them.</p>
+              <Button size="xs" variant="outline" onClick={() => onChange({ reviewerProvider: null, reviewerModel: null, reviewerEffort: null })}>
+                Reset reviewer selection
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </fieldset>
