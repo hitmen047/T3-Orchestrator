@@ -11,7 +11,7 @@ import { boards, runs, settings } from '../src/db/schema.ts';
 import { boardView, taskDetailView } from '../src/db/views.ts';
 import { createApp } from '../src/http/app.ts';
 import { SettingsStore } from '../src/settings.ts';
-import { setup, type Harness } from './harness.ts';
+import { implDone, setup, type Harness } from './harness.ts';
 
 const executor = { executorProvider: 'codex', executorModel: 'gpt-5.5', executorEffort: 'high' };
 const reviewer = { reviewerProvider: 'claudeAgent', reviewerModel: 'claude-opus-5-5', reviewerEffort: 'medium' };
@@ -200,6 +200,48 @@ describe('agent settings API', () => {
     const agentSettings = { executorModel: 'gpt-5.5-mini', executorEffort: '$default' };
     expect((await call('PATCH', task, { agentSettings })).agentSettings).toEqual(agentSettings);
     expect((await call('GET', board)).agentSettings).toEqual(executor);
+  });
+
+  it('checks legacy model fields and null resets that expose an incompatible inherited level', async () => {
+    await call('PATCH', board, {
+      defaultProvider: 'codex', defaultModel: 'gpt-5.5',
+      agentSettings: { executorEffort: 'high', reviewerEffort: 'high' },
+    });
+    await call('PATCH', board, { defaultModel: 'gpt-5.5-mini' }, 400);
+    await call('PATCH', board, { reviewerModel: 'gpt-5.5-mini' }, 400);
+    await call('POST', `${board}/tasks`, { title: 'Bad', modelOverride: 'gpt-5.5-mini' }, 400);
+    const created = await call('POST', `${board}/tasks`, { title: 'Mixed versions' });
+    const task = `/api/tasks/${created.id}`;
+    await call('PATCH', task, { modelOverride: 'gpt-5.5-mini' }, 400);
+    await call('PATCH', task, { modelOverride: 'gpt-5.5-mini', agentSettings: { executorEffort: 'low' } });
+    await call('PATCH', task, { agentSettings: { executorEffort: null } }, 400);
+    expect(h.task(created.id)).toMatchObject({ agentSettings: { executorEffort: 'low' }, modelOverride: 'gpt-5.5-mini' });
+    await call('PATCH', task, { modelOverride: null, agentSettings: { executorEffort: null } });
+    expect(h.task(created.id).agentSettings).toBeNull();
+    expect(await call('GET', board)).toMatchObject({ defaultModel: 'gpt-5.5', reviewerModel: null });
+  });
+
+  it('resolves inherited model IDs for searches and validates the command that will actually run', async () => {
+    await call('PATCH', board, { aiReview: false, agentSettings: executor });
+    const task = await call('POST', `${board}/tasks`, { title: 'Existing thread' });
+    const route = `/api/tasks/${task.id}`;
+    await call('POST', route + '/actions/start', {}, 200);
+    await h.finish(task.id, implDone());
+    const catalog = await h.fake.agentCatalog();
+    const read = vi.spyOn(h.fake, 'agentCatalog').mockResolvedValue({
+      ...catalog, capabilities: { startOptions: false, configure: true, configureOptions: true },
+    });
+    await call('PATCH', route, { agentSettings: { executorEffort: 'medium' } });
+    expect(read).toHaveBeenCalledWith(false, ['gpt-5.5']);
+    await call('POST', `${board}/tasks`, { title: 'New thread', agentSettings: { executorEffort: 'medium' } }, 400);
+    read.mockResolvedValue({ ...catalog, capabilities: { startOptions: true, configure: true, configureOptions: false } });
+    await call('PATCH', route, { agentSettings: { executorEffort: 'low' } }, 400);
+    expect(h.task(task.id).agentSettings?.executorEffort).toBe('medium');
+    await call('POST', route + '/actions/request-changes', { text: 'Blocked' }, 200);
+    expect(h.task(task.id).stage).toBe('failed');
+    await call('PATCH', route, { agentSettings: { executorEffort: 'low' } });
+    expect(h.task(task.id).agentSettings?.executorEffort).toBe('low');
+    expect(h.fake.calls.filter((c) => c.op === 'send')).toHaveLength(0);
   });
 
   it('rejects invalid types, unsupported controls and incompatible selections without partial writes', async () => {

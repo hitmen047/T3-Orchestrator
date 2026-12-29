@@ -148,8 +148,8 @@ export async function patchBoard(ctx: EngineContext, id: string, body: PatchBoar
   if (set.baseBranch && set.baseBranch !== board.baseBranch && !(await git.refExists(board.projectPath, set.baseBranch))) {
     throw new AppError('VALIDATION', `Base branch "${set.baseBranch}" does not exist.`);
   }
+  await validateBoardEdit(ctx, id, body);
   if (body.agentSettings !== undefined) {
-    await validateBoardEdit(ctx, id, body);
     set.agentSettings = mergeAgentSettings(getBoardOrThrow(ctx, id).agentSettings, body.agentSettings);
   }
   ctx.db.update(boards).set({ ...set, updatedAt: nowIso() }).where(eq(boards.id, id)).run();

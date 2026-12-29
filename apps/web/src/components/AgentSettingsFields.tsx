@@ -83,7 +83,7 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   raw: AgentSettings;
   catalog?: T3ModelCatalogView;
   task: boolean;
-  configure: boolean;
+  configure: boolean | 'either';
   disabled?: boolean;
   onChange: Edit;
 }) {
@@ -99,7 +99,8 @@ function RoleFields({ agent, raw, catalog, task, configure, disabled, onChange }
   const account = catalog?.providers.find((p) => p.id === (pair.provider ?? catalog.defaultProvider));
   const entry = account?.models.find((m) => m.slug === pair.model);
   const providerDefault = { value: PROVIDER_DEFAULT, label: 'Provider default' };
-  const available = advisory || (configure ? catalog?.capabilities?.configureOptions : catalog?.capabilities?.startOptions);
+  const available = advisory || (configure !== false && catalog?.capabilities?.configureOptions) ||
+    (configure !== true && catalog?.capabilities?.startOptions);
   const choices = available && account?.status === 'ready' && !entry?.unavailable ? entry?.effort?.values : undefined;
   const noProvider = advisory ? 'No preference' : 'Project default';
   const defaultProvider = { value: PROVIDER_DEFAULT, label: noProvider };
@@ -292,6 +293,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
   const keep = !!task?.threadId && !configure;
   const next = checkAgent(executor, catalog, keep ? 'instruction' : configure ? 'configure' : 'start');
   const nextError = next.error ?? continuationIssue(executor, changes);
+  const retry = task?.stage === 'failed' && task.threadId ? checkAgent(executor, catalog, 'start') : null;
   const disabledReview = !board.aiReview || !!raw.skipAiReview;
   const trivial = task?.complexity === 'trivial' && board.skipReviewForTrivial;
   const review = checkAgent(reviewer, catalog, 'start');
@@ -327,7 +329,7 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
           </div>
         </div>
       )}
-      <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={!!task?.threadId && task.stage !== 'failed'} onChange={onChange} />
+      <RoleFields agent={executor} raw={raw} catalog={catalog} task={!!task} configure={retry ? 'either' : !!task?.threadId} onChange={onChange} />
       <p className="text-xs text-muted-foreground">
         {keep ? 'Send keeps the current T3 thread settings, including manual choices.'
           : configure ? `Orchestra will check the thread and update ${changes.join(', ')} before the next message. If the account, model or other options conflict, check the thread in T3 first.`
@@ -370,7 +372,8 @@ export function AgentSettingsFields({ board, task, onChange, disabled }: {
       </details>
       {!query.isPending && (
         <div aria-live="polite" className="grid gap-1 text-xs text-warning empty:hidden [overflow-wrap:anywhere]">
-          {nextError && <p>Executor · {nextError}</p>}
+          {nextError && <p>{retry ? 'Resume' : 'Executor'} · {nextError}</p>}
+          {retry?.error && <p>Retry fresh · {retry.error}</p>}
           {subError && <p>Subagents · {subError}</p>}
           {!disabledReview && review.error && <p>AI review · {review.error}</p>}
         </div>

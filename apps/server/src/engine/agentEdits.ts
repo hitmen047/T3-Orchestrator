@@ -1,6 +1,6 @@
 import {
   checkAgent, legacyResetFields, mergeAgentSettings, PROVIDER_DEFAULT, resolveAgentSettings, resolveSubagents, subagentIssue,
-  type AgentSettings, type BoardSettings, type PatchTaskBody, type T3ModelCatalogView,
+  type BoardSettings, type PatchTaskBody,
 } from '@t3-orchestra/shared';
 import type { TaskRow } from '../db/schema.ts';
 import { newId } from '../util.ts';
@@ -50,46 +50,68 @@ export function taskAgentFields(current: (TaskFields & Pick<TaskRow, 'threadId'>
   };
 }
 
+type EditState = { board: BoardSettings; task?: TaskFields };
+
+/** Compare the resolved roles. This also catches clears and edits made through the old API. */
+function affected(before: EditState, after: EditState, current?: TaskRow) {
+  const role = (name: 'task' | 'review') => {
+    const next = resolveAgentSettings(after.board, after.task ?? null, name);
+    if (next.legacy) return;
+    const old = resolveAgentSettings(before.board, before.task ?? null, name);
+    return JSON.stringify(old) === JSON.stringify(next) ? undefined : next;
+  };
+  const prev = resolveSubagents(before.board, before.task ?? null);
+  const next = resolveSubagents(after.board, after.task ?? null);
+  const preferenceChanged = prev.provider !== next.provider || prev.model !== next.model || prev.effort !== next.effort;
+  return {
+    executor: role('task'), reviewer: role('review'),
+    subagents: JSON.stringify(prev) !== JSON.stringify(next) ? next : undefined,
+    preferenceChanged, configure: !!current?.threadId, retry: current?.stage === 'failed',
+  };
+}
+
 /** A vanished account must not prevent editing the title, the other role, or clearing a bad choice. */
-function validateEdit(
-  board: BoardSettings,
-  task: TaskFields | null,
-  changed: AgentSettings,
-  catalog: T3ModelCatalogView | undefined,
-) {
-  const touched = Object.entries(changed).filter(([, value]) => value != null).map(([key]) => key);
+async function validateEdit(ctx: EngineContext, read: () => ReturnType<typeof affected>) {
+  const changed = read();
+  const sub = changed.subagents;
+  const selected = [changed.executor, changed.reviewer, sub?.mode === 'instruction' || changed.preferenceChanged ? sub : undefined];
+  const models = selected.map((a) => a?.model).filter((m): m is string => !!m);
+  const needsCatalog = selected.some((a) => a && (a.provider || a.model || a.effort));
+  const catalog = needsCatalog ? await ctx.t3.agentCatalog(false, models).catch(() => undefined) : undefined;
+  // An independent patch can change a dependency while T3 is answering.
+  const { executor, reviewer, subagents, preferenceChanged, configure, retry } = needsCatalog ? read() : changed;
   const check = (message?: string) => {
     if (message) throw new AppError('VALIDATION', message);
   };
-  if (touched.some((k) => k.startsWith('executor'))) check(checkAgent(resolveAgentSettings(board, task, 'task'), catalog, 'start').error);
-  if (touched.some((k) => k.startsWith('reviewer'))) check(checkAgent(resolveAgentSettings(board, task, 'review'), catalog, 'start').error);
-  if (touched.some((k) => k.startsWith('subagent') || k === 'maxSubagents')) {
-    const sub = resolveSubagents(board, task);
-    check(subagentIssue(sub, catalog));
-    if (sub.mode !== 'instruction' && touched.some((k) => /^subagent(Provider|Model|Effort)$/.test(k))) {
-      check(checkAgent(sub, catalog, 'instruction').error);
+  if (executor && (executor.provider || executor.model || executor.effort)) {
+    const issue = checkAgent(executor, catalog, configure ? 'configure' : 'start').error;
+    // A failed task can be resumed in place or started fresh. Keep either valid choice available.
+    if (issue && (!configure || !retry || checkAgent(executor, catalog, 'start').error)) check(issue);
+  }
+  if (reviewer) check(checkAgent(reviewer, catalog, 'start').error);
+  if (subagents) {
+    check(subagentIssue(subagents, catalog));
+    if (subagents.mode !== 'instruction' && preferenceChanged && !subagents.legacy) {
+      check(checkAgent(subagents, catalog, 'instruction').error);
     }
   }
 }
 
-async function editCatalog(ctx: EngineContext, patch: AgentSettings) {
-  if (!Object.entries(patch).some(([key, value]) => key !== 'skipAiReview' && value != null)) return;
-  const models = [patch.executorModel, patch.reviewerModel, patch.subagentModel];
-  return ctx.t3.agentCatalog(false, models.filter((m): m is string => !!m && m !== PROVIDER_DEFAULT)).catch(() => undefined);
-}
-
 export async function validateBoardEdit(ctx: EngineContext, boardId: string | null, patch: Partial<BoardSettings>) {
-  if (!patch.agentSettings) return;
-  const catalog = await editCatalog(ctx, patch.agentSettings);
-  const current = boardId ? getBoardOrThrow(ctx, boardId) : ctx.settings.get().boardDefaults;
-  const board = { ...current, ...patch, agentSettings: mergeAgentSettings(current.agentSettings, patch.agentSettings) };
-  validateEdit(board, null, patch.agentSettings, catalog);
+  if (patch.agentSettings === undefined && patch.defaultProvider === undefined &&
+      patch.defaultModel === undefined && patch.reviewerModel === undefined) return;
+  await validateEdit(ctx, () => {
+    const current = boardId ? getBoardOrThrow(ctx, boardId) : ctx.settings.get().boardDefaults;
+    const board = { ...current, ...patch, agentSettings: mergeAgentSettings(current.agentSettings, patch.agentSettings) };
+    return affected({ board: current }, { board });
+  });
 }
 
 export async function validateTaskEdit(ctx: EngineContext, id: { taskId: string } | { boardId: string }, body: PatchTaskBody) {
-  if (!body.agentSettings) return;
-  const catalog = await editCatalog(ctx, body.agentSettings);
-  const current = 'taskId' in id ? getTaskOrThrow(ctx, id.taskId) : undefined;
-  const board = getBoardOrThrow(ctx, 'boardId' in id ? id.boardId : current!.boardId);
-  validateEdit(board, taskAgentFields(current, body), body.agentSettings, catalog);
+  if (body.agentSettings === undefined && body.providerOverride === undefined && body.modelOverride === undefined) return;
+  await validateEdit(ctx, () => {
+    const current = 'taskId' in id ? getTaskOrThrow(ctx, id.taskId) : undefined;
+    const board = getBoardOrThrow(ctx, 'boardId' in id ? id.boardId : current!.boardId);
+    return affected({ board, task: current }, { board, task: taskAgentFields(current, body) }, current);
+  });
 }
