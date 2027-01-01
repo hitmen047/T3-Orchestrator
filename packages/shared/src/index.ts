@@ -1,4 +1,5 @@
 export * from './enums.ts';
+export * from './findings.ts';
 export * from './graph.ts';
 export * from './overlap.ts';
 export * from './overview.ts';

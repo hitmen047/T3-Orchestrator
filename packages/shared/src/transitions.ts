@@ -11,6 +11,9 @@ export type TaskEvent =
   | { type: 'scheduler.start' }
   /** An implement-type run finished with status done (or without a result block). */
   | { type: 'run.done'; skipReview: boolean; prRun?: boolean }
+  | { type: 'validation.complete'; next: 'implementing' | 'ai_review' | 'already_resolved' | 'relevance_unclear' }
+  | { type: 'review.resolution'; confirmed: boolean }
+  | { type: 'review.deferred' }
   | { type: 'run.blocked' }
   /** The run ended with HTML design options for the user to pick from. */
   | { type: 'run.options' }
@@ -36,6 +39,7 @@ export type TaskEvent =
   | { type: 'pr.merged' }
   | { type: 'user.resume' }
   | { type: 'user.retry_fresh' }
+  | { type: 'user.recheck_on_base' }
   | { type: 'user.discard' }
   | { type: 'thread.missing' };
 
@@ -74,6 +78,14 @@ export function resolveTransition(from: Stage, event: TaskEvent): TransitionTarg
       return event.skipReview
         ? allow(['implementing'], 'human_review', 'ai_review_skipped')
         : allow(['implementing'], 'ai_review');
+    case 'validation.complete':
+      return event.next === 'implementing' || event.next === 'ai_review'
+        ? allow(['implementing'], event.next)
+        : allow(['implementing'], 'human_review', event.next);
+    case 'review.resolution':
+      return allow(['ai_review'], 'human_review', event.confirmed ? 'already_resolved' : 'relevance_unclear');
+    case 'review.deferred':
+      return allow(['ai_review'], 'human_review', 'deferred_blockers');
     case 'run.blocked':
       return allow(['implementing'], 'failed', 'agent_blocked');
     case 'run.options':
@@ -118,6 +130,8 @@ export function resolveTransition(from: Stage, event: TaskEvent): TransitionTarg
     case 'user.resume':
     case 'user.retry_fresh':
       return allow(['failed'], 'implementing');
+    case 'user.recheck_on_base':
+      return allow(['human_review'], 'implementing');
     case 'user.discard':
       return allow(['backlog', 'ready', 'human_review', 'done', 'failed'], 'discarded');
     case 'thread.missing':

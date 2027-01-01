@@ -1,6 +1,6 @@
-import type { TaskDetailView, TaskView } from '@t3-orchestra/shared';
+import type { TaskDrawerView, TaskView } from '@t3-orchestra/shared';
 import { Palette } from 'lucide-react';
-import { useBoardContext } from '@/components/board/BoardContext';
+import { useBoardControls } from '@/components/board/BoardContext';
 import { SectionTitle } from '@/components/drawer/OverviewTab';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,8 +12,8 @@ import { ScaledFrame } from './ScaledFrame';
  * The Review tab's design options: thumbnails of the round waiting for a pick (or of the latest one),
  * each opening the full-screen gallery at that option.
  */
-export function DesignSection({ task, detail }: { task: TaskView; detail: TaskDetailView | null }) {
-  const { openDesigns } = useBoardContext();
+export function DesignSection({ task, detail }: { task: TaskView; detail: TaskDrawerView | null }) {
+  const { openDesigns } = useBoardControls();
   const rounds = detail?.designRounds ?? [];
   if (!task.design || rounds.length === 0) return null;
   const open = openRound(task, rounds);

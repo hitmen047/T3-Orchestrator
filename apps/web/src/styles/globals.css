@@ -301,56 +301,42 @@
   border-color: var(--border);
 }
 
-/* ---------------------------------------------------------------------------
- * diff2html, themed to match the app tokens
- * ------------------------------------------------------------------------- */
-.diff-view {
-  --d2h-bg-color: var(--card);
-  --d2h-border-color: var(--border);
-  --d2h-line-border-color: var(--border);
-  --d2h-file-header-bg-color: var(--surface);
-  --d2h-file-header-border-color: var(--border);
-  --d2h-dark-color: var(--foreground);
-  --d2h-dark-bg-color: var(--card);
-  --d2h-dark-border-color: var(--border);
-  --d2h-dark-line-border-color: var(--border);
-  --d2h-dark-file-header-bg-color: var(--surface);
-  --d2h-dark-file-header-border-color: var(--border);
-  --d2h-dark-dim-color: var(--muted-foreground);
-  --d2h-dark-empty-placeholder-bg-color: var(--surface);
-  --d2h-dark-empty-placeholder-border-color: var(--border);
+/* Virtual diff rows. Keeping every line unwrapped fixes the scroll geometry. */
+.diff-pane {
+  min-width: 0;
+  flex: 1;
+  overflow: auto;
+  tab-size: 4;
+  contain: layout paint;
+  overflow-anchor: none;
 }
-.diff-view .d2h-wrapper {
-  font-size: 12px;
+.diff-line {
+  display: flex;
+  white-space: pre;
 }
-.diff-view .d2h-file-wrapper {
-  border-radius: 6px;
-  margin-bottom: 12px;
-  overflow: hidden;
+.diff-number {
+  display: inline-block;
+  width: 7ch;
+  flex-shrink: 0;
+  padding-right: 1ch;
+  text-align: right;
+  border-right: 1px solid var(--border);
+  color: var(--muted-foreground);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
 }
-.diff-view .d2h-file-header {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  height: auto;
-  padding: 6px 10px;
+.diff-line[data-kind='added'] {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
 }
-.diff-view .d2h-file-name-wrapper {
-  font-size: 12px;
+.diff-line[data-kind='removed'] {
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
 }
-.diff-view .d2h-code-line,
-.diff-view .d2h-code-side-line,
-.diff-view .d2h-code-linenumber,
-.diff-view .d2h-code-side-linenumber,
-.diff-view .d2h-code-line-ctn {
-  font-family: var(--font-mono);
-  font-size: 12px;
+.diff-line[data-kind='file'] {
+  font-weight: 600;
+  background: var(--accent);
 }
-.diff-view .d2h-file-collapse {
-  display: none;
-}
-.diff-view .d2h-tag {
-  font-family: var(--font-sans);
-}
-.diff-view .d2h-diff-table {
-  font-family: var(--font-mono);
+.diff-line[data-kind='empty'],
+.diff-line[data-kind='info'] {
+  background: var(--surface);
+  color: var(--muted-foreground);
 }

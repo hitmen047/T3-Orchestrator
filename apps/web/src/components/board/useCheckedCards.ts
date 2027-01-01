@@ -1,6 +1,6 @@
 // Checkbox selection of Backlog and Ready cards, for moving or discarding several at once.
 import type { TaskView } from '@t3-orchestra/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { laneFor, type BoardLane } from '@/lib/stage';
 
 /** Lanes whose cards have a checkbox. */
@@ -31,9 +31,12 @@ export function useCheckedCards(lanes: BoardLane[], byLane: Record<BoardLane, Ta
     if (tasks.length !== ids.size) setIds(new Set(tasks.map((t) => t.id)));
   }, [tasks, ids]);
 
+  // Event handlers read the latest committed order, even after a filter or drag.
+  const currentLanes = useRef(byLane);
+  useLayoutEffect(() => { currentLanes.current = byLane; }, [byLane]);
   const toggle = useCallback(
     (task: TaskView, range: boolean) => {
-      const list = byLane[laneFor(task)];
+      const list = currentLanes.current[laneFor(task)];
       const from = range && anchor.current ? list.findIndex((t) => t.id === anchor.current) : -1;
       const to = list.findIndex((t) => t.id === task.id);
       anchor.current = task.id;
@@ -48,7 +51,7 @@ export function useCheckedCards(lanes: BoardLane[], byLane: Record<BoardLane, Ta
         return next;
       });
     },
-    [byLane],
+    [],
   );
 
   const setLane = useCallback(

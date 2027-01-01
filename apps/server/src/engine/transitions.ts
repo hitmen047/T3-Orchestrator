@@ -32,7 +32,8 @@ export interface TransitionOptions {
 export function transition(ctx: EngineContext, taskId: string, event: TaskEvent, o: TransitionOptions = {}): TransitionResult {
   const result = applyTransition(ctx.db, taskId, event, o);
   if (result.ok) {
-    emitTask(ctx, taskId);
+    const localMerge = (event.type === 'user.approve' || event.type === 'auto.approve') && event.outcome !== 'manual';
+    emitTask(ctx, taskId, localMerge ? 'base' : undefined);
     if (result.to === 'done' || result.to === 'discarded') checkBoardDone(ctx, result.task.boardId);
     ctx.kick();
   } else {

@@ -79,7 +79,7 @@ const TOOLS: Tool[] = [
     name: 'task_details',
     title: 'Task details',
     description:
-      "One task on a board: stage, description, acceptance criteria, the agent's latest message, branch, diff size, open review findings, runs and recent events.",
+      "One task with stage, description, acceptance criteria, latest message, branch, diff size, related tasks, open and deferred findings, relevance checks, runs and recent events.",
     inputSchema: {
       type: 'object',
       properties: { board: boardProp, task: { type: ['integer', 'string'], description: 'Task number, e.g. 54 or "#54".' } },

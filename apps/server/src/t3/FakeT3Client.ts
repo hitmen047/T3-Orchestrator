@@ -485,6 +485,23 @@ export class FakeT3Client implements T3Client {
     this.after(t, 600, () => this.setStatus(id, 'running'));
     for (let i = 1; i <= 4; i++) this.after(t, 600 + i * 900, () => this.setStatus(id, 'running'));
 
+    if (/ finding-[\w-]+\]/.test(title)) {
+      const input = /## Source and local draft\s*\n(.+)/.exec(message)?.[1];
+      const draft = input && !message.includes('Omit draft.') ? JSON.parse(input).draft : undefined;
+      this.after(t, 5000, () => this.finishRun(id, block({
+        classification: 'uncertain', rationale: 'Fake assistant. Compare the original symptom before linking a task.',
+        draft: draft && { ...draft, title: ('Fix ' + draft.title).slice(0, 120) },
+      })));
+      return;
+    }
+    const ids = /^Finding IDs: (\[.*\])$/m.exec(message)?.[1];
+    if (ids && message.includes('## Read-only relevance check')) {
+      this.after(t, 5000, () => this.finishRun(id, block({
+        summary: 'Fake relevance check completed.',
+        checks: JSON.parse(ids).map((findingId: string) => ({ findingId, status: 'confirmed', evidence: 'Simulated reproduction on the base.' })),
+      })));
+      return;
+    }
     if (isAudit) {
       this.after(t, 1500, () => this.say(id, 'Mapping the entry points, the auth layer and where user input goes.'));
       this.after(t, 4000, () => this.say(id, 'Tracing request bodies from the API routes to the database and the shell.'));
@@ -572,6 +589,11 @@ export class FakeT3Client implements T3Client {
     }
 
     if (reviewRound) {
+      if (message.includes('Resolution verification:')) {
+        this.after(t, 5000, () => this.finishRun(id, block({ verdict: 'pass', summary: 'Fake resolution check.',
+          resolution: { confirmed: true, evidence: 'Simulated fix already on the base.' }, findings: [] })));
+        return;
+      }
       const num = Number(/-(\d+) r\d+\]/.exec(title)?.[1] ?? 0);
       const changes = Number(reviewRound) === 1 && num % 2 === 0;
       this.after(t, 5000, () => this.finishRun(id, fakeReviewReply(changes, num, title)));

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { BoardView, CreateBoardBody, PatchBoardBody } from '@t3-orchestra/shared';
 import { toast } from 'sonner';
 import { applyBoard } from './cache';
@@ -9,11 +9,19 @@ export function useBoards() {
   return useQuery({ queryKey: keys.boards, queryFn: api.boards });
 }
 
+// Keep board counters independent from the configuration read by every card.
+// TanStack shares the projected object across count-only SSE updates.
+function selectBoardPage(board: BoardView) {
+  const { counts, nextTaskNumber, updatedAt, projectImport, securityOpen, ...taskBoard } = board;
+  return { board, taskBoard };
+}
+
 /** A board by id or slug. Seeds from the boards list so navigation renders instantly. */
 export function useBoard(idOrSlug: string | undefined) {
   const qc = useQueryClient();
   return useQuery({
     queryKey: keys.board(idOrSlug ?? ''),
+    select: selectBoardPage,
     queryFn: async () => {
       const board = await api.board(idOrSlug as string);
       qc.setQueryData(keys.board(board.id), board);
@@ -46,17 +54,25 @@ export function useCreateBoard() {
   });
 }
 
+type BoardPatch = { board: Pick<BoardView, 'id' | 'slug'>; patch: PatchBoardBody };
+
+export function optimisticBoardPatch(qc: QueryClient, { board, patch }: BoardPatch) {
+  // Only the server can resolve partial agent settings and validate a
+  // new Git base. An optimistic base would refetch stats on the old ref.
+  if (patch.agentSettings !== undefined || patch.baseBranch !== undefined) return;
+  const prev = qc.getQueryData<BoardView>(keys.board(board.slug)) ?? qc.getQueryData<BoardView>(keys.board(board.id))
+    ?? qc.getQueryData<BoardView[]>(keys.boards)?.find((b) => b.id === board.id);
+  if (!prev) return;
+  applyBoard(qc, { ...prev, ...patch } as BoardView);
+  return { prev };
+}
+
 /** PATCH a board, optimistically. Pass the current board so the cache can be updated in place. */
 export function usePatchBoard() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ board, patch }: { board: BoardView; patch: PatchBoardBody }) => api.patchBoard(board.id, patch),
-    onMutate: ({ board, patch }) => {
-      // A partial agent patch cannot stand in for the board's saved defaults.
-      if (patch.agentSettings !== undefined) return;
-      applyBoard(qc, { ...board, ...patch } as BoardView);
-      return { prev: board };
-    },
+    mutationFn: ({ board, patch }: BoardPatch) => api.patchBoard(board.id, patch),
+    onMutate: (request) => optimisticBoardPatch(qc, request),
     onError: (err, _vars, ctx) => {
       if (ctx?.prev) applyBoard(qc, ctx.prev);
       toast.error('Could not update the board', { description: errorMessage(err) });

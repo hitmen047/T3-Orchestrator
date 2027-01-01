@@ -3,7 +3,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   columnFor,
-  type BoardView,
+  type TaskBoardView,
   type Stage,
   type TaskAction,
   type TaskActionBody,
@@ -22,11 +22,9 @@ import { joinDeps } from '@/lib/stage';
 // --- in-flight tracking (so any button for a task can show a spinner) ----------------------------
 const inFlight = new Set<string>();
 const listeners = new Set<() => void>();
-let version = 0;
 function setInFlight(key: string, on: boolean) {
   if (on) inFlight.add(key);
   else inFlight.delete(key);
-  version++;
   for (const l of listeners) l();
 }
 function subscribe(l: () => void) {
@@ -36,14 +34,11 @@ function subscribe(l: () => void) {
 
 /** Is `action` currently running for `taskId`? (Omit `action` to ask about any action.) */
 export function useActionPending(taskId: string, action?: TaskAction): boolean {
-  useSyncExternalStore(
-    subscribe,
-    () => version,
-    () => version,
-  );
-  if (action) return inFlight.has(`${taskId}:${action}`);
-  for (const k of inFlight) if (k.startsWith(`${taskId}:`)) return true;
-  return false;
+  return useSyncExternalStore(subscribe, () => {
+    if (action) return inFlight.has(`${taskId}:${action}`);
+    for (const key of inFlight) if (key.startsWith(`${taskId}:`)) return true;
+    return false;
+  });
 }
 
 // --- optimistic stages ---------------------------------------------------------------------------
@@ -55,6 +50,7 @@ const OPTIMISTIC_STAGE: Partial<Record<TaskAction, Stage>> = {
   discard: 'discarded',
   resume: 'implementing',
   'retry-fresh': 'implementing',
+  'recheck-on-base': 'implementing',
   'request-changes': 'implementing',
   'send-message': 'implementing',
   'choose-design': 'implementing',
@@ -67,7 +63,7 @@ export interface RunOptions {
   /** Ask for confirmation first (mark-done, discard, approve). */
   confirm?: boolean;
   /** Board context, used for confirmation copy (merge strategy, base branch). */
-  board?: BoardView;
+  board?: TaskBoardView;
   /** After a successful move, also PATCH this position (drag and drop). */
   position?: number;
   /** Skip the optimistic stage change. */
@@ -142,12 +138,14 @@ export function useTaskActions() {
   const confirm = useConfirm();
 
   const confirmAction = useCallback(
-    async (task: TaskView, action: TaskAction, board?: BoardView): Promise<boolean> => {
+    async (task: TaskView, action: TaskAction, board?: TaskBoardView): Promise<boolean> => {
       switch (action) {
         case 'mark-done':
           return confirm({
             title: `Mark #${task.number} done?`,
-            description: 'Use this when the work is merged (or you merged it yourself). The branch and worktree are kept.',
+            description: task.originNumbers.length && task.findingCheck?.outcome !== 'implement'
+              ? 'This closes the task without a merge. Confirm that the evidence covers every finding and no other work remains.'
+              : 'Use this when the work is merged (or you merged it yourself). The branch and worktree are kept.',
             confirmLabel: 'Mark done',
           });
         case 'discard':
@@ -177,6 +175,12 @@ export function useTaskActions() {
           }
           return true;
         }
+        case 'recheck-on-base':
+          return confirm({
+            title: `Recheck #${task.number} on the latest base?`,
+            description: 'Starts a new thread and worktree from the current base branch. Any earlier work stays on the previous branch. The original links and history are kept.',
+            confirmLabel: 'Check on latest base',
+          });
         case 'retry-fresh':
           return confirm({
             title: `Retry #${task.number} from scratch?`,

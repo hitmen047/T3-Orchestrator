@@ -119,24 +119,71 @@ export async function pathState(p: string, rel: string): Promise<{ changes: numb
 }
 
 export function parseNumstat(out: string): DiffFile[] {
-  return out
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
-      const [a, r, ...rest] = line.split('\t');
-      const binary = a === '-' || r === '-';
-      return { path: rest.join('\t'), added: binary ? 0 : Number(a), removed: binary ? 0 : Number(r), binary };
-    });
+  // -z leaves paths unquoted. For a rename the third column is empty, followed
+  // by two NUL-terminated names. Tabs and newlines inside either name are data.
+  const nul = out.includes('\0');
+  const records = out.split(nul ? '\0' : /\r?\n/);
+  const files: DiffFile[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (!record) continue;
+    const [a, r, ...rest] = record.split('\t');
+    const binary = a === '-' || r === '-';
+    const name = rest.join('\t');
+    const file = { added: binary ? 0 : Number(a), removed: binary ? 0 : Number(r), binary };
+    if (nul && !name) {
+      const previousPath = records[++i];
+      const path = records[++i];
+      if (!previousPath || !path) throw new GitError('Incomplete rename in git diff --numstat');
+      files.push({ ...file, path, previousPath });
+    } else {
+      files.push({ ...file, path: name });
+    }
+  }
+  return files;
 }
 
-/** Files changed on the branch relative to its merge base with `base` (`base...HEAD`). */
-export async function diffFiles(worktree: string, base: string): Promise<DiffFile[]> {
-  const r = await git(worktree, ['diff', '--numstat', `${base}...HEAD`]);
+export async function diffRevisions(worktree: string, base: string) {
+  const r = await git(worktree, ['rev-parse', '--revs-only', '--end-of-options', `${base}^{commit}`, 'HEAD']);
+  const [baseSha, head] = r.stdout.split(/\r?\n/);
+  if (!baseSha || !head) throw new GitError('Could not resolve diff revisions');
+  return { baseSha, head };
+}
+
+const diffOptions = ['--no-ext-diff', '--no-textconv', '--find-renames'];
+
+/** Files changed on the branch relative to its merge base with `base`. */
+export async function diffFiles(worktree: string, base: string, head = 'HEAD'): Promise<DiffFile[]> {
+  const r = await git(worktree, ['diff', ...diffOptions, '--numstat', '-z', `${base}...${head}`, '--']);
   return parseNumstat(r.stdout);
 }
 
-export async function diffPatch(worktree: string, base: string): Promise<string> {
-  const r = await git(worktree, ['diff', '--no-color', '--no-ext-diff', `${base}...HEAD`]);
+/** Literal pathspecs also select directories. Exclude descendants when
+ * a file becomes a directory (or vice versa), before Git detects renames.
+ * Otherwise a more similar sibling could take the selected file's place. */
+function patchPathspecs(file: DiffFile, files: DiffFile[]) {
+  const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
+  const specs = paths.map((p) => `:(top,literal)${p}`);
+  for (const p of paths) {
+    if (!paths.some((other) => other.startsWith(p + '/'))) {
+      specs.push(`:(top,exclude,glob)${p.replace(/[\\*?\[\]]/g, '\\$&')}/**`);
+      continue;
+    }
+    // For a move from "a" to "a/b" we have to keep a/b itself.
+    for (const other of files) {
+      for (const path of [other.path, other.previousPath]) {
+        if (path?.startsWith(p + '/') && !paths.includes(path)) specs.push(`:(top,exclude,literal)${path}`);
+      }
+    }
+  }
+  return specs;
+}
+
+export async function diffPatch(
+  worktree: string, base: string, head = 'HEAD', selection?: { file: DiffFile; files: DiffFile[] },
+): Promise<string> {
+  const specs = selection ? patchPathspecs(selection.file, selection.files) : [];
+  const r = await git(worktree, ['-c', 'core.quotepath=off', 'diff', ...diffOptions, '--no-color', `${base}...${head}`, '--', ...specs]);
   return r.stdout;
 }
 

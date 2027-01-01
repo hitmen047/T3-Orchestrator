@@ -9,6 +9,10 @@
 3. Expand **AI review** to choose the primary reviewer's account, model and level. The board's **AI review** switch, trivial-task rule, strictness and fix-round limit still control automatic review. The executor handles corrections.
 4. Save the board. **Shared defaults and planner** retains the earlier board provider, model, planner model and reviewer fallback. Choosing an executor alone leaves the planner and reviewer unchanged. **Settings** can also save defaults for future boards.
 
+## AI findings assistant
+
+**Board settings → AI findings assistant** has an independent account, model and reasoning level. It is off by default. It can suggest a draft, compare open tasks for duplicates and check completed tasks for possible regressions. Each capability can be switched off separately. Opening the draft can start a separate model call. [Finding workflow and data sent to T3](ai-findings.md).
+
 ## Choose subagents
 
 In **New task**, **Overview → Overrides** or the board settings, turn on the stage you want.

@@ -8,7 +8,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execa } from 'execa';
 import { expect, it, vi } from 'vitest';
-import { AUTO_MODEL, STRICT_MODEL, type T3ModelCatalogView, type TaskView } from '@t3-orchestra/shared';
+import { AUTO_MODEL, STRICT_MODEL, type FindingDraftView, type T3ModelCatalogView, type TaskView } from '@t3-orchestra/shared';
+import { taskDetailView } from '../src/db/views.ts';
 import { Engine } from '../src/engine/engine.ts';
 import { runAction } from '../src/engine/actions.ts';
 import { patchTask } from '../src/engine/tasks.ts';
@@ -90,14 +91,15 @@ it.runIf(process.platform === 'win32' && process.env.T3ORCHESTRA_ACP_SMOKE === '
       ] });
       vi.spyOn(api, 'strictProfiles').mockResolvedValue({ adapters, accounts: [profile] });
       vi.spyOn(cli, 'checkCli').mockResolvedValue();
-      const script = [
+      const script: unknown[] = [
         { action: 'delegate', choice: 1, task: 'Create the file.' },
         { action: 'create', path: 'proof.txt', content: 'orchestra\n' },
         { action: 'finish', result: 'Created proof.txt' },
         { action: 'finish', result: { status: 'done', summary: 'Implemented' } },
         { action: 'finish', result: { verdict: 'changes_requested', summary: 'One change', findings: [{ severity: 'major', title: 'Update proof' }] } },
         { action: 'finish', result: { status: 'done', summary: 'Corrected' } },
-        { action: 'finish', result: { verdict: 'pass', findings: [], summary: 'Reviewed' } },
+        { action: 'finish', result: { verdict: 'pass', summary: 'Reviewed',
+          findings: [{ severity: 'nit', title: 'Check the original documentation', file: 'README.md' }] } },
       ];
       engine = new Engine({ db: h.db, t3: api, config: { ...h.ctx.config, fakeT3: false, t3Home: home } });
       engine.ctx.kick = () => {};
@@ -124,7 +126,7 @@ it.runIf(process.platform === 'win32' && process.env.T3ORCHESTRA_ACP_SMOKE === '
       const corrected = 'Keep the proof file in the project root.';
       const reviewer = 'Review the proof file location explicitly.';
       const prompts: string[] = [];
-      const ctx = engine.ctx;
+      const { ctx, reconciler } = engine;
       vi.spyOn(cli, 'runCli').mockImplementation(async (_, input) => {
         prompts.push(input.prompt);
         if (prompts.length === 1) {
@@ -137,11 +139,14 @@ it.runIf(process.platform === 'win32' && process.env.T3ORCHESTRA_ACP_SMOKE === '
         }
         return JSON.stringify(script.shift());
       });
-      await runAction(engine.ctx, task.id, 'start', {});
-      for (let i = 0; i < 30 && h.openRun(task.id); i++) {
-        await delay(300);
-        await engine.reconciler.tick();
-      }
+      const execute = async (id: string) => {
+        await runAction(ctx, id, 'start', {});
+        for (let i = 0; i < 30 && h.openRun(id); i++) {
+          await delay(300);
+          await reconciler.tick();
+        }
+      };
+      await execute(task.id);
       const history = h.runsOf(task.id);
       expect(history.map((r) => [r.kind, r.status, r.agentRun?.strict?.status, r.error])).toEqual(
         ['implement', 'review', 'fix', 'review'].map((kind) => [kind, 'completed', 'completed', null]),
@@ -160,6 +165,35 @@ it.runIf(process.platform === 'win32' && process.env.T3ORCHESTRA_ACP_SMOKE === '
       expect(h.task(task.id).stage).toBe('human_review');
       expect(fs.existsSync(path.join(h.task(task.id).worktreePath!, 'obsolete.txt'))).toBe(false);
       expect(fs.readFileSync(path.join(h.task(task.id).worktreePath!, 'proof.txt'), 'utf8')).toBe('orchestra\n');
+
+      // Transfer the non-blocking finding into its own real worktree. Both ACP roles
+      // must be able to return evidence without creating a commit or a merge.
+      const finding = taskDetailView(h.db, task.id, { staleAfterMinutes: 15 })!.findingsList.find((f) => f.status === 'open')!;
+      const url = `/api/tasks/${task.id}/findings/${finding.id}`;
+      const proposal = await app.request(url + '/draft', { headers });
+      expect(proposal.status).toBe(200);
+      const { draft } = await proposal.json() as FindingDraftView;
+      const transfer = await app.request(url + '/defer', {
+        method: 'POST', headers, body: JSON.stringify({ action: 'create', draft }),
+      });
+      expect(transfer.status).toBe(201);
+      const { target } = await transfer.json() as { target: TaskView };
+      expect(target.stage).toBe('backlog');
+      patchTask(ctx, target.id, { agentSettings: task.agentSettings! });
+      script.push(
+        { action: 'finish', result: { summary: 'Verified on base',
+          checks: [{ findingId: finding.id, status: 'already_fixed', evidence: 'README.md already documents it' }] } },
+        { action: 'finish', result: { verdict: 'pass', summary: 'Checked the original report',
+          resolution: { confirmed: true, evidence: 'Independent check on the base' } } },
+      );
+      await execute(target.id);
+      expect(h.runsOf(target.id).map((r) => [r.kind, r.agentRun?.strict?.status, r.error]))
+        .toEqual([['validate', 'completed', null], ['review', 'completed', null]]);
+      expect(prompts.at(-2)).toContain(finding.id);
+      expect(prompts.at(-1)).toContain('README.md already documents it');
+      expect(h.task(target.id)).toMatchObject({ stage: 'human_review', stageReason: 'already_resolved',
+        findingCheck: { review: { confirmed: true } } });
+      expect((await git('rev-parse', h.task(target.id).branch!)).stdout).toBe((await git('rev-parse', h.board.baseBranch)).stdout);
     } finally {
       engine?.stop();
       await stop?.();

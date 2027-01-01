@@ -1,5 +1,5 @@
 import {
-  checkAgent, isStrictMode, legacyResetFields, mergeAgentSettings, needsSubagentCatalog, PROVIDER_DEFAULT,
+  checkAgent, findingsAgent, isStrictMode, legacyResetFields, mergeAgentSettings, needsSubagentCatalog, PROVIDER_DEFAULT,
   resolveAgentSettings, resolveSubagents, strictParentIssue, subagentIssue, subagentModels,
   type BoardSettings, type PatchTaskBody,
 } from '@t3-orchestra/shared';
@@ -109,6 +109,13 @@ async function validateEdit(ctx: EngineContext, read: () => ReturnType<typeof af
 }
 
 export async function validateBoardEdit(ctx: EngineContext, boardId: string | null, patch: Partial<BoardSettings>) {
+  if (patch.findingsAssistant?.enabled) {
+    const agent = findingsAgent(patch.findingsAssistant);
+    const catalog = agent.provider || agent.model || agent.effort
+      ? (await loadAgentCatalog(ctx, false, [agent.model], false).catch(() => undefined))?.catalog : undefined;
+    const issue = checkAgent(agent, catalog, 'start').error;
+    if (issue) throw new AppError('VALIDATION', 'Findings assistant · ' + issue);
+  }
   if (patch.agentSettings === undefined && patch.defaultProvider === undefined &&
       patch.defaultModel === undefined && patch.reviewerModel === undefined) return;
   await validateEdit(ctx, () => {

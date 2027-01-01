@@ -1,5 +1,6 @@
-import type { BoardView, MilestoneView, TaskView } from '@t3-orchestra/shared';
-import { createContext, useContext } from 'react';
+import type { BoardView, MilestoneView, TaskBoardView, TaskView } from '@t3-orchestra/shared';
+import { createContext, useContext, type ReactNode } from 'react';
+import type { selectBoardTasks } from '@/api/tasks';
 import type { useTaskActions } from '@/components/tasks/useTaskActions';
 
 export type DrawerTab = 'overview' | 'activity' | 'review';
@@ -23,16 +24,20 @@ export function boardModePath(slug: string, mode: BoardMode): string {
   return mode === 'board' ? `/b/${slug}` : `/b/${slug}/${mode}`;
 }
 
-export interface BoardContextValue {
+export interface BoardContextValue extends BoardControls {
   board: BoardView;
   tasks: TaskView[];
-  /** Tasks currently holding a slot (implementing + ai_review). */
+  /** Full task data is only for views which need the whole list. */
   activeTasks: TaskView[];
   activeCount: number;
+}
+
+export interface BoardControls {
+  board: TaskBoardView;
   pauseAll: boolean;
   /** The board's milestones in order. */
   milestones: MilestoneView[];
-  openTask: (task: TaskView, tab?: DrawerTab) => void;
+  openTask: (task: Pick<TaskView, 'number'>, tab?: DrawerTab, findingId?: string) => void;
   /** Opens the task's design options full screen, optionally at one option. */
   openDesigns: (task: TaskView, at?: DesignOptionRef) => void;
   /** Opens the plan composer, optionally with a prepared prompt. */
@@ -43,9 +48,41 @@ export interface BoardContextValue {
 
 export const BoardContext = createContext<BoardContextValue | null>(null);
 
-/** The board context when inside a board (cards and dialogs are also used elsewhere). */
-export function useOptionalBoardContext(): BoardContextValue | null {
-  return useContext(BoardContext);
+type BoardData = ReturnType<typeof selectBoardTasks>;
+export const BoardControlsContext = createContext<BoardControls | null>(null);
+export const TaskDirectoryContext = createContext<BoardData['directory']>([]);
+export const ActiveSlotsContext = createContext<BoardData['slots']>([]);
+
+export function BoardProvider({ controls, data, value, children }: {
+  controls: BoardControls;
+  data: BoardData;
+  value: BoardContextValue;
+  children: ReactNode;
+}) {
+  return (
+    <BoardControlsContext.Provider value={controls}>
+      <ActiveSlotsContext.Provider value={data.slots}>
+        <TaskDirectoryContext.Provider value={data.directory}>
+          <BoardContext.Provider value={value}>{children}</BoardContext.Provider>
+        </TaskDirectoryContext.Provider>
+      </ActiveSlotsContext.Provider>
+    </BoardControlsContext.Provider>
+  );
+}
+
+export function useTaskDirectory() {
+  return useContext(TaskDirectoryContext);
+}
+
+/** Some card controls are also used outside the board. */
+export function useOptionalBoardControls() {
+  return useContext(BoardControlsContext);
+}
+
+export function useBoardControls() {
+  const ctx = useOptionalBoardControls();
+  if (!ctx) throw new Error('useBoardControls must be used inside a board');
+  return ctx;
 }
 
 /** "M2" for a milestone. */

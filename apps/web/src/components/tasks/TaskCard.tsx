@@ -4,7 +4,7 @@ import type { TaskView } from '@t3-orchestra/shared';
 import { ExternalLink, GitPullRequest, ListStart, Palette, Play, RotateCcw, SquareArrowOutUpRight } from 'lucide-react';
 import { memo, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { usePatchTask } from '@/api/tasks';
-import { useBoardContext } from '@/components/board/BoardContext';
+import { useBoardControls } from '@/components/board/BoardContext';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Spinner } from '@/components/ui/spinner';
@@ -68,7 +68,7 @@ function RunNextButton({ task, patchTask }: { task: TaskView; patchTask: ReturnT
 }
 
 function CardActions({ task, lane }: { task: TaskView; lane: BoardLane }) {
-  const { board, run, openTask, openDesigns } = useBoardContext();
+  const { board, run, openTask, openDesigns } = useBoardControls();
   const patchTask = usePatchTask();
   const starting = useActionPending(task.id, 'start');
   const resuming = useActionPending(task.id, 'resume');
@@ -220,7 +220,7 @@ interface CardProps {
 }
 
 export const TaskCard = memo(function TaskCard({ task, selected, overlay, placeholder, checked, onCheck }: CardProps) {
-  const { board, activeTasks, pauseAll, openTask } = useBoardContext();
+  const { board, pauseAll, openTask } = useBoardControls();
   const lane = laneFor(task);
   const compact = lane === 'done' || lane === 'discarded';
   const busy = useActionPending(task.id);
@@ -254,7 +254,7 @@ export const TaskCard = memo(function TaskCard({ task, selected, overlay, placeh
               checked={checked ?? false}
               aria-label={`Select #${task.number}`}
               onPointerDown={stop}
-              onKeyDown={stop}
+              onKeyDown={(e) => { if (e.key !== 'Escape') stop(e); }}
               onClick={(e) => {
                 stop(e);
                 onCheck(task, e.shiftKey);
@@ -292,16 +292,21 @@ export const TaskCard = memo(function TaskCard({ task, selected, overlay, placeh
         )}
       </div>
 
+      {task.originNumbers.length > 0 && (
+        <p className="truncate text-[11px] text-muted-foreground" title="Source tasks for deferred AI findings">
+          AI finding from {task.originNumbers.map((n) => '#' + n).join(', ')}
+        </p>
+      )}
       {!compact && <TaskChips task={task} />}
       {!compact && <PipelineStrip task={task} />}
-      <StatusLine task={task} board={board} activeTasks={activeTasks} pauseAll={pauseAll} />
+      <StatusLine task={task} board={board} pauseAll={pauseAll} />
       {!overlay && <CardActions task={task} lane={lane} />}
     </div>
   );
 });
 
 /** A card wired into dnd-kit. Cards in Running, Needs Input and AI Review are not draggable. */
-export function SortableTaskCard({
+export const SortableTaskCard = memo(function SortableTaskCard({
   task,
   selected,
   checked,
@@ -312,7 +317,7 @@ export function SortableTaskCard({
   checked?: boolean;
   onCheck?: CardProps['onCheck'];
 }) {
-  const { openTask } = useBoardContext();
+  const { openTask } = useBoardControls();
   const lane = laneFor(task);
   const draggable = DRAGGABLE_LANES.has(lane);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -345,4 +350,4 @@ export function SortableTaskCard({
       <TaskCard task={task} selected={selected} placeholder={isDragging} checked={checked} onCheck={onCheck} />
     </div>
   );
-}
+});

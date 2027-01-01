@@ -243,18 +243,29 @@ plan get the spec in their implement prompt.
 | GET | `/api/boards/:id/tasks` | `?discarded=1` to include discarded | `TaskView[]` |
 | POST | `/api/boards/:id/tasks` | `CreateTaskBody` (`dependsOn` = task ids) | `TaskView` (goes to Backlog) |
 | GET | `/api/tasks/:id` | | `TaskDetailView` (`screenshots` **+**: images in `<dataDir>/screenshots/<taskId>/<attempt>/`, oldest first) |
+| GET | `/api/tasks/:id?view=drawer` | | `TaskDrawerData` supplements the board's `TaskView` with the last result, design rounds, screenshots, run headers, an auto-approval error if present, Active and Deferred findings and ordered historical finding IDs |
+| GET | `/api/tasks/:id?view=activity` | | `TaskActivityView` with run summaries, disclosure flags and recent events |
+| GET | `/api/tasks/:id/runs/:runId/text` | | `TaskRunText` with the prompt, raw result and instruction updates. Requested on expansion. A run belonging to a different task returns 404. |
+| GET | `/api/tasks/:id?view=links` | | `TaskLinkView[]` with the task's link snapshots |
+| GET | `/api/tasks/:id?view=finding-history` | `page` starts at 0 and defaults to 0 | `FindingView[]` with up to ten addressed or dismissed findings per page, ordered by descending round and then ID |
 | GET | `/api/tasks/:id/screenshots/:name` **+** | | the image (png, jpg, webp or gif from the current attempt's folder; 404 otherwise) |
 | GET | `/api/tasks/:id/designs/:round/:name` **+** | | a file of a round of design options in `<dataDir>/designs/<taskId>/<round>/` (html pages and the css/js/images/fonts they load; 404 otherwise), served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals` |
 | PATCH | `/api/tasks/:id` | `PatchTaskBody` | `TaskView` (400 `DEP_CYCLE` on cycles) |
 | POST | `/api/tasks/:id/actions/:action` | `TaskActionBody` | `ActionResponse` |
+| GET | `/api/tasks/:id/findings/:findingId/draft` | | `FindingDraftView` with a local draft, candidates and any current analysis |
+| POST | `/api/tasks/:id/findings/:findingId/analyze` | | `FindingDraftView` (202). Reuses a current run or starts an independent assistant thread |
+| POST | `/api/tasks/:id/findings/:findingId/defer` | `FindingDecision` | `{source, target}` task views (201 when created, 200 when linked) |
 | POST | `/api/tasks/:id/follow-ups` **+** | `{ text }` | `TaskView` (new Backlog task from a follow-up, with `followUpOf`/`followUpText` set; 409 while a non-discarded task already holds that suggestion) |
-| GET | `/api/tasks/:id/diff?view=stat\|full` | | `DiffView` (`patch` only with `view=full`; cut at ~3 MB on a file boundary with `truncated: true`) |
+| GET | `/api/tasks/:id/diff?view=stat\|full` | | `DiffView` includes the resolved `baseSha`, `head`, status and all changed files. Only `full` includes the patch. |
+| GET | `/api/tasks/:id/diff?view=patch` | `baseSha` and `head` from the stat response, optional URL-encoded `path` | `DiffPatchView` with `patch` and `truncated`. Omit `path` for all files. |
 | GET | `/api/tasks/:id/events?after=<id>` | | `EventView[]` |
+
+Use the exact `files[].path` for a single file, including the new name for renames. Git compares the pinned commits. The patch endpoint returns 404 for a path outside the list and 409 if the revisions changed. Refresh the statistics before retrying a stale request. Patches over 3,000,000 characters set `truncated` and stop at the last complete file that fits, or at the character limit for an oversized first file. The statistics still cover all files.
 
 Actions (`TaskAction`): `start` (`force` to ignore deps) · `move-to-ready` · `move-to-backlog` ·
 `resume` (`note`) · `retry-fresh` · `request-changes` (`text`) · `send-message` (`text`) ·
 `rerun-review` · `approve` · `update-branch` · `open-pr` · `mark-done` · `discard` ·
-`dismiss-finding` (`findingId`) · `choose-design` (`design`: `{ mode: 'build' | 'more', picks:
+`dismiss-finding` (`findingId`) · `restore-finding` (`findingId`) · `recheck-on-base` · `choose-design` (`design`: `{ mode: 'build' | 'more', picks:
 [{ round, file, note }], notes }`, only in Human Review with reason `design_options`; picks may come
 from any round).
 
@@ -273,6 +284,49 @@ carries `details.cycle` (task ids, first = last).
 Reordering: `PATCH /api/tasks/:id { position }` (fractional; put it between neighbours).
 Moving Backlog↔Ready is the `move-to-ready` / `move-to-backlog` action (optionally followed by a
 position PATCH). Failed → Backlog is `move-to-backlog`.
+
+### AI findings and related tasks
+
+See [the workflow](ai-findings.md) and [shared schemas](../packages/shared/src/findings.ts). The finding ID must belong to the source task. Only open findings can be transferred or dismissed. A repeated or stale decision returns 409. A successful transfer updates both cards and publishes their task events after committing. A discarded target allows `restore-finding`, which retires the transfer and reopens the finding.
+
+Send one of the following objects to `defer`.
+
+```json
+{
+  "action": "create",
+  "draft": {
+    "title": "Keep pending edits when closing a panel",
+    "description": "Reproduce the reported data loss on the current base.",
+    "acceptanceCriteria": ["Unsaved edits survive closing and reopening the panel."],
+    "touches": ["src/editor.ts"],
+    "category": "bug", "priority": "high", "complexity": "medium"
+  },
+  "dependsOnSource": false,
+  "createSeparately": false,
+  "contextLinks": [{"taskId": "another-task-id", "note": "Check the earlier migration"}]
+}
+```
+
+```json
+{"action": "link", "taskId": "existing-open-task-id"}
+```
+
+Creation always uses Backlog. Optional `regressionOf` must name a completed card on the same board. A local exact match with an open card requires `createSeparately: true`. Creation and linking preserve the finding and a snapshot of its source in `task_links`.
+
+`CreateTaskBody` and `PatchTaskBody` accept `contextLinks` (up to 20 distinct tasks, notes up to 1,000 characters). A PATCH replaces only manual incoming links. Omit the field to preserve them or send `[]` to clear them. Use `expectedInstructionsVersion` to detect concurrent edits. These links are independent of `dependsOn`.
+
+`TaskView` includes `linkIds`, `originNumbers`, `findingCheck`, and `findings` with open counts by severity, a deferred count and their combined total. `TaskDetailView.links` contains both directions, live references, historical snapshots and retirement timestamps. `findingsList` keeps all rounds and dispositions. A source card can open a specific finding with `?tab=review&finding=<id>`.
+
+`BoardSettings.findingsAssistant` and `boardDefaults.findingsAssistant` take a full object or null. Null disables analysis. An enabled selection needs at least one feature.
+
+```json
+{
+  "enabled": true, "provider": null, "model": null, "effort": null,
+  "generateDraft": true, "detectDuplicates": true, "detectRegressions": true
+}
+```
+
+Poll the draft GET while `analysis.status` is `running` or `waiting`. A completed suggestion has status `done`. Failure leaves the local draft usable. The analysis run uses `kind` and `threadRole` of `findings` and belongs to the finding. A relevance check uses `kind: validate` on the task thread. A human can request another check in the current thread with `request-changes` or explicitly start a fresh attempt from the board base with `recheck-on-base`.
 
 ### Task and reviewer instructions
 
@@ -531,7 +585,7 @@ there are; bad arguments and unknown tools are JSON-RPC errors (-32602).
 `GET /api/stream` — Server-Sent Events, all boards (client filters by `boardId`).
 
 ```
-event: task          data: TaskView
+event: task          data: TaskView with an optional refresh hint
 event: task_removed  data: { id, boardId }
 event: plan          data: PlanView
 event: board         data: BoardView
@@ -554,4 +608,6 @@ event: knowledge_build      data: KnowledgeBuildView   (each status change; refe
 event: knowledge_changed    data: { boardId }          (files or graph changed: refetch the context view)
 ```
 
-Heartbeat comment every 15s. No replay: on (re)connect the client refetches its queries.
+`task.refresh` is an optional hint scoped to the event. `activity` updates the timeline after an edit, background wait or thread settlement. `detail` indicates a run or auto-approval update that can leave the task fields unchanged. `base` requests fresh Git statistics for this board after a local merge or conflict.
+
+The stream starts with `health` and sends a heartbeat comment every 15 seconds. Each SSE `id` is an opaque cursor for the server instance and event sequence. Events are not replayed. On reconnect, the web client compares the initial cursor with its last received ID. An unchanged cursor needs no catch-up. A gap, restart or missing ID triggers a coalesced refresh of live data, including active diff statistics. Cached patches keyed by commit pair remain valid.

@@ -138,6 +138,8 @@ const RUN_WORK: Record<RunKind, string> = {
   spec: 'drafting a spec',
   plan: 'planning',
   implement: 'implementing',
+  validate: 'checking whether findings still apply',
+  findings: 'preparing a finding draft',
   fix: 'fixing review findings',
   changes: 'making your requested changes',
   resume: 'resuming',
@@ -420,6 +422,21 @@ export async function taskMarkdown(ctx: EngineContext, board: BoardView, t: Task
   if (t.diffStat) out.push(`Diff: +${t.diffStat.added} −${t.diffStat.removed} in ${t.diffStat.files} files`);
   const findings = openFindingsText(t.findings);
   if (findings) out.push(`Open review findings: ${findings}`);
+  if (t.findings.deferred) out.push(`Deferred findings: ${t.findings.deferred}`);
+  for (const l of t.links) {
+    const incoming = l.target.id === t.id;
+    const other = incoming ? l.source : l.target;
+    const f = l.snapshot.finding;
+    out.push(`- ${l.kind} ${incoming ? 'from' : 'to'} #${other.number} ${other.title} (${other.stage})` +
+      (l.retiredAt ? ' [historical]' : '') + (l.note ? ' · ' + l.note : '') +
+      (f ? ` · r${f.round} [${f.severity}] ${f.title} (${f.id}) ${f.file ?? ''}${f.line ? ':' + f.line : ''}` : ''));
+    if (incoming && !l.retiredAt && f?.detail) out.push('  Original evidence · ' + f.detail.slice(0, 1000));
+  }
+  if (t.findingCheck) {
+    out.push(`Relevance · ${t.findingCheck.outcome} · ${t.findingCheck.summary}`);
+    for (const check of t.findingCheck.checks) out.push(`- ${check.findingId} · ${check.status} · ${check.evidence}`);
+    if (t.findingCheck.review) out.push(`Verification · ${t.findingCheck.review.confirmed ? 'confirmed' : 'unconfirmed'} · ${t.findingCheck.review.evidence}`);
+  }
   if (t.reviewScore !== null) out.push(`AI review score (how much it needs you): ${t.reviewScore}/10${t.reviewScoreReason ? `, ${t.reviewScoreReason}` : ''}`);
   if (t.startedAt) out.push(`Started ${ago(t.startedAt, now)}${t.completedAt ? `, finished ${ago(t.completedAt, now)}` : ''}`);
 

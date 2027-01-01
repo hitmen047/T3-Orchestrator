@@ -73,7 +73,7 @@ export class ThreadSettler {
       }
       this.retryAt.delete(task.id);
       addEvent(ctx.db, { boardId: board.id, taskId: task.id, type: 'threads_settled', payload: { threads: ids.length } });
-      emitTask(ctx, task.id);
+      emitTask(ctx, task.id, 'activity');
     }
     const settled = [...results.values()].filter((r) => r.ok).length;
     if (settled) log.info({ boardId: board.id, threads: settled }, 'settled the threads of done tasks in T3');

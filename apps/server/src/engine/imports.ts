@@ -33,7 +33,7 @@ const LATEST_ASK_CHARS = 400;
 const REPLY_CHARS = 1500;
 
 /** T3 Orchestra's own threads that say nothing about the project: AI reviews and earlier imports. */
-const NOISE_RE = /\[tb \S+-\d+ r\d+\]|\[tb \S+ import-\d+\]/;
+const NOISE_RE = /\[tb \S+-\d+ r\d+\]|\[tb \S+ (?:import-\d+|finding-[\w-]+)\]/;
 
 // ---------------------------------------------------------------------------
 // Picking and reading the threads

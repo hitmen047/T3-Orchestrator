@@ -83,6 +83,7 @@ describe('transition table (spec §6.3)', () => {
     [{ type: 'pr.merged' }, ['human_review'], 'done', null],
     [{ type: 'user.resume' }, ['failed'], 'implementing', null],
     [{ type: 'user.retry_fresh' }, ['failed'], 'implementing', null],
+    [{ type: 'user.recheck_on_base' }, ['human_review'], 'implementing', null],
     [{ type: 'user.discard' }, ['backlog', 'ready', 'human_review', 'done', 'failed'], 'discarded', null],
     [{ type: 'thread.missing' }, ['implementing', 'ai_review'], 'failed', 'thread_missing'],
   ];
@@ -231,7 +232,7 @@ function tv(p: Partial<TaskView> = {}): TaskView {
     reviewScoreReason: null, skipAiReview: false, runNext: false, providerOverride: null, modelOverride: null, lastSummary: null,
     lastMessage: null, resultMissing: false, prUrl: null, lastThreadStatus: null, lastActivityAt: null, startedAt: null,
     completedAt: null, activitySinceReview: false, deps: [], blockedBy: [], waitingOn: [], activeRun: null,
-    findings: { open: {}, total: 0 }, design: null, diffStat: null, quietMinutes: null,
+    findings: { open: {}, total: 0, deferred: 0 }, linkIds: [], originNumbers: [], findingCheck: null, design: null, diffStat: null, quietMinutes: null,
     createdAt: new Date(2026, 10, 5, 9).toISOString(), updatedAt: new Date(2026, 10, 5, 9).toISOString(),
     ...p,
   };

@@ -22,7 +22,7 @@ function oldDatabase(tmp: string, version: number) {
   const migrationsFolder = path.join(tmp, 'drizzle');
   const journal = JSON.parse(fs.readFileSync(path.join(source, 'meta/_journal.json'), 'utf8'));
   journal.entries = journal.entries.filter((e: { idx: number }) => e.idx <= version);
-  expect(journal.entries.at(-1).tag).toBe(version === 15 ? '0015_plan_specs' : '0016_orchestra_agent_settings');
+  expect(journal.entries.at(-1).tag).toBe(['0015_plan_specs', '0016_orchestra_agent_settings', '0017_task_instructions'][version - 15]);
   fs.mkdirSync(path.join(migrationsFolder, 'meta'), { recursive: true });
   fs.writeFileSync(path.join(migrationsFolder, 'meta/_journal.json'), JSON.stringify(journal));
   for (const { tag } of journal.entries) {
@@ -45,6 +45,8 @@ function oldDatabase(tmp: string, version: number) {
       VALUES ('r', 'b', 't', 'implement', 'task', 'old-thread', 'completed', 'Old prompt',
         '{"project":"project","title":"Old task","provider":"other-account","model":"other-model"}', CURRENT_TIMESTAMP);
       INSERT INTO settings (key, value) VALUES ('boardDefaults', '{"maxParallel":4,"plannerModel":"custom-planner"}');
+      INSERT INTO review_findings (id, task_id, run_id, round, severity, title, status)
+      VALUES ('f', 't', 'r', 1, 'major', 'Old finding', 'open'), ('closed', 't', 'r', 1, 'nit', 'Old nit', 'dismissed');
     `);
   } finally {
     old.close();
@@ -52,7 +54,7 @@ function oldDatabase(tmp: string, version: number) {
   return file;
 }
 
-it.each([15, 16])('migrates 00%d in place and reopens it without losing selections, instructions, thread links or run history', (version) => {
+it.each([15, 16, 17])('migrates 00%d in place and reopens it without losing selections, instructions, thread links or run history', (version) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orchestra old db '));
   try {
     const file = oldDatabase(tmp, version);
@@ -63,13 +65,15 @@ it.each([15, 16])('migrates 00%d in place and reopens it without losing selectio
         expect(db.$client.pragma('foreign_key_check')).toEqual([]);
         expect(boardView(db, db.select().from(boards).get()!)).toMatchObject({
           defaultProvider: 'old-account', defaultModel: 'old-model', plannerModel: 'planner', reviewerModel: 'reviewer',
-          agentSettings: i === 0 ? null : executor, nextTaskNumber: 8,
+          agentSettings: i === 0 ? null : executor, nextTaskNumber: 8, findingsAssistant: null,
         });
         expect(taskDetailView(db, 't', { staleAfterMinutes: 15 })).toMatchObject({
           number: 7, stage: 'human_review', threadId: 'old-thread', branch: 'topic', worktreePath: 'work tree',
           taskInstructions: i ? 'Shared' : '', reviewInstructions: i ? 'Reviewer' : '', instructionsVersion: i,
           providerOverride: 'other-account', modelOverride: 'other-model', skipAiReview: true, agentSettings: null,
           runs: [{ status: 'completed', promptText: 'Old prompt', agentRun: null }],
+          links: [], originNumbers: [], findingCheck: null, findings: { open: { major: 1 }, deferred: 0 },
+          findingsList: expect.arrayContaining([expect.objectContaining({ id: 'f', status: 'open' }), expect.objectContaining({ id: 'closed', status: 'dismissed' })]),
         });
         expect(db.select().from(runs).get()!.launch).toMatchObject({ provider: 'other-account', model: 'other-model' });
         expect(new SettingsStore(db).get().boardDefaults).toMatchObject({ maxParallel: 4, plannerModel: 'custom-planner' });

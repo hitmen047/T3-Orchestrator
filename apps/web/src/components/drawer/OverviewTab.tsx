@@ -3,9 +3,10 @@ import {
   COMPLEXITIES,
   PRIORITIES,
   wouldCreateCycle,
-  type BoardView,
+  type TaskBoardView,
   type PatchTaskBody,
-  type TaskDetailView,
+  type TaskDrawerView,
+  type TaskLinkView,
   type TaskView,
 } from '@t3-orchestra/shared';
 import { CircleCheck, ExternalLink, GitPullRequest, Pencil, Unlink } from 'lucide-react';
@@ -13,7 +14,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useBoardPlans } from '@/api/plans';
 import { usePatchTask } from '@/api/tasks';
-import { useOptionalBoardContext } from '@/components/board/BoardContext';
+import { useOptionalBoardControls, useTaskDirectory } from '@/components/board/BoardContext';
 import { planPath, planTitle } from '@/components/plans/model';
 import { DepsPicker } from '@/components/DepsPicker';
 import { CommitInput } from '@/components/fields';
@@ -25,6 +26,7 @@ import { absoluteTime, relativeTime } from '@/lib/time';
 import { cn, splitLines, splitList } from '@/lib/utils';
 import { stageLabel } from '@/lib/stage';
 import { AgentOverrides, type AgentEdits } from './AgentOverrides';
+import { LinkedTasks } from './LinkedTasks';
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
@@ -135,10 +137,13 @@ function Prop({ label, children }: { label: string; children: ReactNode }) {
 
 const opts = <T extends string>(values: readonly T[]) => values.map((v) => ({ value: v, label: v }));
 
-export function OverviewTab({ task, board, tasks, edits }: { task: TaskDetailView | TaskView; board: BoardView; tasks: TaskView[]; edits: AgentEdits }) {
+export function OverviewTab({ task, links, board, edits }: {
+  task: TaskDrawerView | TaskView; links?: TaskLinkView[]; board: TaskBoardView; edits: AgentEdits;
+}) {
+  const tasks = useTaskDirectory();
   const patch = usePatchTask();
   const editable = task.stage === 'backlog' || task.stage === 'ready';
-  const milestones = useOptionalBoardContext()?.milestones ?? [];
+  const milestones = useOptionalBoardControls()?.milestones ?? [];
   const plan = useBoardPlans(board.id).data?.find((p) => p.id === task.planId);
   const save = (p: PatchTaskBody) => patch.mutate({ task, patch: p });
 
@@ -200,6 +205,7 @@ export function OverviewTab({ task, board, tasks, edits }: { task: TaskDetailVie
       </section>
 
       <SavedInstructions task={task} />
+      {links && <LinkedTasks key={task.id} task={task} links={links} tasks={tasks} />}
 
       <section>
         <SectionTitle>Dependencies</SectionTitle>

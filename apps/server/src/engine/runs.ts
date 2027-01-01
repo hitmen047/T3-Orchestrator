@@ -6,7 +6,7 @@
 //   3. call T3 (start or send),
 //   4. link the thread / mark the run active, or recover (marker lookup / latestRunId check).
 // A crash between 2 and 4 leaves a `starting` run that recoverStartingRun() resolves on boot.
-import { ImplementResult, isFinishedGroup, resolveAgentSettings, runOrdinal, threadStatusGroup, type RunKind, type TaskEvent, type ThreadRole } from '@t3-orchestra/shared';
+import { ImplementResult, isFinishedGroup, resolveAgentSettings, runOrdinal, threadStatusGroup, type RunKind, type TaskEvent, type TaskRunKind, type ThreadRole } from '@t3-orchestra/shared';
 import { and, asc, eq, ne } from 'drizzle-orm';
 import {
   boards,
@@ -38,6 +38,7 @@ import { chosenDesign, designDir, nextDesignRound } from './designs.ts';
 import { screenshotDir } from './screenshots.ts';
 import { transition, type TaskPatch } from './transitions.ts';
 import { instructionPrefix } from './instructions.ts';
+import { needsValidation, originIds, requireValidatedWork } from './findingContext.ts';
 import {
   acknowledgeAgentReset, blockedRunReason, captureAgentRun, completedExecutor, confirmDelayedSend, confirmStart, firstTurnId, guardedSend, needsTurnIdentity,
   prepareAgentRun, recordAgentRun,
@@ -50,6 +51,7 @@ export const launching = new Set<string>();
 
 export interface NewRun {
   boardId: string;
+  findingId?: string;
   taskId?: string | null;
   planId?: string | null;
   kind: RunKind;
@@ -73,6 +75,7 @@ export function insertRun(tx: DbOrTx, r: NewRun): RunRow {
     id: newId(),
     boardId: r.boardId,
     taskId: r.taskId ?? null,
+    findingId: r.findingId ?? null,
     planId: r.planId ?? null,
     kind: r.kind,
     threadId: r.threadId ?? null,
@@ -569,7 +572,7 @@ export function threadMissing(ctx: EngineContext, run: RunRow) {
 // Prompt building
 // ---------------------------------------------------------------------------
 
-export function modelFor(board: BoardRow, task: TaskRow | null, role: ThreadRole, plannerModel?: string | null) {
+export function modelFor(board: BoardRow, task: TaskRow | null, role: Exclude<ThreadRole, 'findings'>, plannerModel?: string | null) {
   // Insights, Ideas, imports, security audits and knowledge builds read the codebase the way the planner does.
   if (role === 'plan' || role === 'insight' || role === 'ideas' || role === 'import' || role === 'security' || role === 'knowledge') {
     return { provider: board.defaultProvider, model: plannerModel || board.plannerModel || board.defaultModel };
@@ -600,6 +603,13 @@ function planSpecFor(ctx: EngineContext, task: TaskRow): { planNumber: number; p
   if (!plan || !spec) return null;
   const planSpec = spec.length > MAX_PROMPT_SPEC ? `${spec.slice(0, MAX_PROMPT_SPEC)}\n\n(… the rest of the spec is cut)` : spec;
   return { planNumber: plan.number, planSpec };
+}
+
+export function validationPrompt(ctx: EngineContext, board: BoardRow, task: TaskRow, note?: string): string {
+  return ctx.prompts.render('validate-finding', {
+    num: task.number, title: task.title, description: task.description, acceptanceCriteria: task.acceptanceCriteria,
+    baseBranch: board.baseBranch, note, findingIds: JSON.stringify(originIds(ctx.db, task.id)),
+  });
 }
 
 export function implementPrompt(ctx: EngineContext, board: BoardRow, task: TaskRow, branch: string): string {
@@ -652,21 +662,22 @@ export function requireHealthy(ctx: EngineContext) {
   }
 }
 
-/** Starts the task thread in a new worktree (user.start / scheduler.start / user.retry_fresh). */
+/** Starts a new task worktree. Rechecking on the current base retains the previous branch and thread. */
 export async function startTaskThread(
   ctx: EngineContext,
   taskId: string,
-  eventType: 'user.start' | 'scheduler.start' | 'user.retry_fresh',
+  eventType: 'user.start' | 'scheduler.start' | 'user.retry_fresh' | 'user.recheck_on_base',
   actor: 'user' | 'scheduler',
 ): Promise<TaskRow> {
   requireHealthy(ctx);
   const task0 = ctx.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
   if (!task0) throw new AppError('NOT_FOUND', 'task not found', 404);
   const board = ctx.db.select().from(boards).where(eq(boards.id, task0.boardId)).get()!;
-  const attempt = eventType === 'user.retry_fresh' ? task0.attempt + 1 : task0.attempt;
+  const attempt = eventType === 'user.retry_fresh' || eventType === 'user.recheck_on_base' ? task0.attempt + 1 : task0.attempt;
   const task = { ...task0, attempt };
   const branch = taskBranchName(board.slug, task.number, task.title, attempt);
-  const promptText = implementPrompt(ctx, board, task, branch);
+  const validate = originIds(ctx.db, task.id).length > 0;
+  const promptText = validate ? instructionPrefix(task, 'task') + validationPrompt(ctx, board, task) : implementPrompt(ctx, board, task, branch);
   const { provider, model } = modelFor(board, task, 'task');
   let runId = '';
   const r = transition(ctx, taskId, { type: eventType }, {
@@ -676,6 +687,7 @@ export async function startTaskThread(
       attempt,
       branch,
       taskBriefChanged: false,
+      findingCheck: null,
       threadId: null,
       threadLink: null,
       worktreePath: null,
@@ -699,7 +711,7 @@ export async function startTaskThread(
       runId = insertRun(tx, {
         boardId: board.id,
         taskId,
-        kind: 'implement',
+        kind: validate ? 'validate' : 'implement',
         threadRole: 'task',
         promptText,
         marker: taskMarker(board.short, task.number),
@@ -723,8 +735,9 @@ export async function sendTaskMessage(
   ctx: EngineContext,
   taskId: string,
   o: {
-    kind: Exclude<RunKind, 'spec' | 'plan' | 'review' | 'implement' | 'insight' | 'ideas' | 'import' | 'security' | 'knowledge'>;
+    kind: TaskRunKind;
     message: string;
+    userNote?: string;
     event: TaskEvent;
     actor: 'user' | 'reconciler';
     round?: number | null;
@@ -748,27 +761,33 @@ export async function sendTaskMessage(
     if (isNotFound(err)) throw new AppError('ILLEGAL_TRANSITION', `The T3 thread of #${task.number} no longer exists; use Retry fresh`, 409);
     throw new AppError('T3_UNAVAILABLE', `Could not read the T3 thread: ${errorMessage(err)}`, 503);
   }
+  const current = getTaskOrThrow(ctx, taskId);
+  const validate = needsValidation(ctx.db, current);
+  if (o.kind === 'pr' || o.kind === 'rebase') requireValidatedWork(ctx.db, current);
+  const kind = validate ? 'validate' : o.kind;
   let runId = '';
   const r = transition(ctx, taskId, o.event, {
     actor: o.actor === 'user' ? 'user' : 'reconciler',
-    payload: { kind: o.kind, ...o.payload },
+    payload: { kind, ...o.payload },
     patch: (current) => {
       if (ctx.merging.has(taskId)) throw new AppError('ILLEGAL_TRANSITION', 'The merge is already in progress.', 409);
       if (current.threadId !== task.threadId) throw new AppError('ILLEGAL_TRANSITION', 'The task thread changed. Refresh before sending.', 409);
       if (o.kind === 'pr' && current.instructionsVersion !== task.instructionsVersion) {
         throw new AppError('ILLEGAL_TRANSITION', 'Instructions changed while preparing the pull request. Review them before opening it.', 409);
       }
-      return { ...o.patch, lastT3RunId: baseline };
+      return { ...o.patch, lastT3RunId: baseline, ...(validate && { findingCheck: null }) };
     },
     also: (tx) => {
       o.also?.(tx);
       runId = insertRun(tx, {
         boardId: task.boardId,
         taskId,
-        kind: o.kind,
+        kind,
         threadRole: 'task',
         round: o.round ?? null,
-        promptText: o.message,
+        promptText: validate
+          ? validationPrompt(ctx, tx.select().from(boards).where(eq(boards.id, current.boardId)).get()!, current, o.userNote)
+          : o.message,
         threadId: task.threadId!,
         threadLink: task.threadLink,
         baselineRunId: baseline,
@@ -847,7 +866,7 @@ export async function rerunReview(ctx: EngineContext, taskId: string): Promise<T
   // A user can request a new review immediately after finishing work in T3. Take the
   // latest idle turn as the target only here, never while accepting a running review.
   let external = false;
-  if (task.stage === 'human_review' && task.threadId && (task.instructionsVersion || task.reviewInstructions || task.taskInstructions)) {
+  if (task.stage === 'human_review' && task.threadId && (task.instructionsVersion || task.reviewInstructions || task.taskInstructions || task.findingCheck)) {
     const current = await ctx.t3.show(task.threadId, { messages: 1 }).catch(() => null);
     const latest = getTaskOrThrow(ctx, taskId);
     if (ctx.merging.has(taskId) || latest.stage !== task.stage || latest.threadId !== task.threadId || latest.reviewRound !== task.reviewRound) {
@@ -860,6 +879,7 @@ export async function rerunReview(ctx: EngineContext, taskId: string): Promise<T
     }
   }
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
+  if (!task.findingCheck || task.findingCheck.outcome === 'relevance_unclear') requireValidatedWork(ctx.db, task);
   if (!board.aiReview || task.skipAiReview) throw new AppError('ILLEGAL_TRANSITION', 'AI review is disabled for this task.', 409);
   let runId = '';
   const spec = reviewRunFor(ctx, board, task);

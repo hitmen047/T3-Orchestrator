@@ -67,14 +67,19 @@ export function DialogDescription({ className, ...props }: ComponentProps<typeof
 }
 
 /** Right-side sheet (the task drawer). Full screen below md. */
-export function SheetContent({ className, children, ...props }: ComponentProps<typeof D.Content>) {
+export function SheetContent({
+  className, children, shortSlide = false, ...props
+}: ComponentProps<typeof D.Content> & { shortSlide?: boolean }) {
   return (
     <DialogPortal>
       <DialogOverlay className="bg-black/35 backdrop-blur-none" />
       <D.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-border bg-background shadow-2xl outline-none md:w-1/2 md:min-w-[560px] data-[state=open]:animate-in data-[state=open]:slide-in-from-right data-[state=open]:duration-200 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=closed]:duration-150',
+          'fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-border bg-background shadow-2xl outline-none md:w-1/2 md:min-w-[560px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-150',
+          shortSlide
+            ? 'data-[state=open]:slide-in-from-right-8 data-[state=open]:duration-150 data-[state=open]:ease-out data-[state=closed]:slide-out-to-right-8 motion-reduce:data-[state=open]:animate-none motion-reduce:data-[state=closed]:animate-none'
+            : 'data-[state=open]:slide-in-from-right data-[state=open]:duration-200 data-[state=closed]:slide-out-to-right',
           className,
         )}
         {...props}

@@ -1,4 +1,4 @@
-import { legacyResetFields, mergeAgentSettings, type AgentSettings, type BoardView, type TaskDetailView, type TaskView } from '@t3-orchestra/shared';
+import { legacyResetFields, mergeAgentSettings, type AgentSettings, type TaskBoardView, type TaskDrawerView, type TaskView } from '@t3-orchestra/shared';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { usePatchTask } from '@/api/tasks';
@@ -71,8 +71,8 @@ export function AgentSaveActions({ edits }: { edits: AgentEdits }) {
 }
 
 export function AgentOverrides({ task, board, edits }: {
-  task: TaskView | TaskDetailView;
-  board: BoardView;
+  task: TaskView | TaskDrawerView;
+  board: TaskBoardView;
   edits: AgentEdits;
 }) {
   const { changes } = edits;

@@ -61,7 +61,7 @@ export const AgentSettings = BoardAgentSettings.extend({
   backgroundMode: z.boolean().nullish(),
 });
 export type AgentSettings = z.infer<typeof AgentSettings>;
-export type AgentRole = 'task' | 'review' | 'subagent';
+export type AgentRole = 'task' | 'review' | 'subagent' | 'findings';
 export type SettingSource = 'task' | 'board' | 'default';
 export type SubagentMode = (typeof SUBAGENT_MODES)[number];
 export function isStrictMode(mode: SubagentMode | undefined) {
@@ -151,7 +151,7 @@ const source = (task: unknown, board: unknown): SettingSource => task != null ? 
 const value = (v: string | null | undefined) => v === PROVIDER_DEFAULT ? null : v || null;
 
 /** A role always starts from its own defaults. A model inherited from a different account never travels with it. */
-export function resolveAgentSettings(board: BoardInput, task: TaskInput | null, role: AgentRole): ResolvedAgent {
+export function resolveAgentSettings(board: BoardInput, task: TaskInput | null, role: Exclude<AgentRole, 'findings'>): ResolvedAgent {
   const b = board.agentSettings;
   const t = task?.agentSettings;
   const prefix = role === 'task' ? 'executor' : role === 'review' ? 'reviewer' : 'subagent';

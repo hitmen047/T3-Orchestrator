@@ -3,10 +3,11 @@ import { findCycle, type CreateTaskBody, type PatchTaskBody } from '@t3-orchestr
 import { and, eq, inArray, max, min, ne } from 'drizzle-orm';
 import { boards, taskDeps, tasks, type TaskRow } from '../db/schema.ts';
 import { firstLine, newId, nowIso } from '../util.ts';
-import { addEvent, AppError, emitTask, getBoardOrThrow, getTaskOrThrow, type EngineContext } from './context.ts';
+import { addEvent, AppError, emitTask, getBoardOrThrow, getTaskOrThrow, type DbOrTx, type EngineContext } from './context.ts';
 import { checkMilestone } from './milestones.ts';
 import { taskAgentFields } from './agentEdits.ts';
 import { queueInstructionUpdate } from './instructions.ts';
+import { replaceContext, sameContext } from './taskLinks.ts';
 
 function blankTask(boardId: string, number: number, position: number): TaskRow {
   const now = nowIso();
@@ -44,6 +45,7 @@ function blankTask(boardId: string, number: number, position: number): TaskRow {
     reviewRound: 0,
     reviewScore: null,
     reviewScoreReason: null,
+    findingCheck: null,
     skipAiReview: false,
     runNext: false,
     providerOverride: null,
@@ -88,36 +90,41 @@ function checkDeps(ctx: EngineContext, boardId: string, taskId: string, deps: st
 }
 
 export function createTask(ctx: EngineContext, boardId: string, body: CreateTaskBody, extra: Partial<TaskRow> = {}): TaskRow {
+  const row = ctx.db.transaction((tx) => insertTask(tx, ctx, boardId, body, extra));
+  emitTask(ctx, row.id);
+  for (const link of body.contextLinks ?? []) emitTask(ctx, link.taskId);
+  return row;
+}
+
+/** The caller owns the transaction and publishes views only after commit. */
+export function insertTask(tx: DbOrTx, ctx: EngineContext, boardId: string, body: CreateTaskBody, extra: Partial<TaskRow> = {}): TaskRow {
   getBoardOrThrow(ctx, boardId);
   const id = newId();
   checkDeps(ctx, boardId, id, body.dependsOn);
   checkMilestone(ctx, boardId, body.milestoneId);
-  let row!: TaskRow;
-  ctx.db.transaction((tx) => {
-    const b = tx.select({ n: boards.nextTaskNumber }).from(boards).where(eq(boards.id, boardId)).get()!;
-    const top = tx.select({ p: max(tasks.position) }).from(tasks).where(eq(tasks.boardId, boardId)).get();
-    row = {
-      ...blankTask(boardId, b.n, (top?.p ?? 0) + 1024),
-      id,
-      title: body.title,
-      description: body.description,
-      acceptanceCriteria: body.acceptanceCriteria,
-      taskInstructions: body.taskInstructions ?? '',
-      reviewInstructions: body.reviewInstructions ?? '',
-      complexity: body.complexity,
-      category: body.category,
-      priority: body.priority,
-      touches: body.touches,
-      ...taskAgentFields(undefined, body),
-      milestoneId: body.milestoneId,
-      ...extra,
-    };
-    tx.insert(tasks).values(row).run();
-    for (const d of new Set(body.dependsOn)) tx.insert(taskDeps).values({ taskId: id, dependsOnTaskId: d }).run();
-    tx.update(boards).set({ nextTaskNumber: b.n + 1, updatedAt: nowIso() }).where(eq(boards.id, boardId)).run();
-    addEvent(tx, { boardId, taskId: id, type: 'stage_changed', payload: { event: 'user.create', from: null, to: row.stage, actor: 'user' } });
-  });
-  emitTask(ctx, id);
+  const b = tx.select({ n: boards.nextTaskNumber }).from(boards).where(eq(boards.id, boardId)).get()!;
+  const top = tx.select({ p: max(tasks.position) }).from(tasks).where(eq(tasks.boardId, boardId)).get();
+  const row: TaskRow = {
+    ...blankTask(boardId, b.n, (top?.p ?? 0) + 1024),
+    id,
+    title: body.title,
+    description: body.description,
+    acceptanceCriteria: body.acceptanceCriteria,
+    taskInstructions: body.taskInstructions ?? '',
+    reviewInstructions: body.reviewInstructions ?? '',
+    complexity: body.complexity,
+    category: body.category,
+    priority: body.priority,
+    touches: body.touches,
+    ...taskAgentFields(undefined, body),
+    milestoneId: body.milestoneId,
+    ...extra,
+  };
+  tx.insert(tasks).values(row).run();
+  for (const d of new Set(body.dependsOn)) tx.insert(taskDeps).values({ taskId: id, dependsOnTaskId: d }).run();
+  tx.update(boards).set({ nextTaskNumber: b.n + 1, updatedAt: nowIso() }).where(eq(boards.id, boardId)).run();
+  addEvent(tx, { boardId, taskId: id, type: 'stage_changed', payload: { event: 'user.create', from: null, to: row.stage, actor: 'user' } });
+  if (body.contextLinks?.length) replaceContext(tx, row, body.contextLinks);
   return row;
 }
 
@@ -167,7 +174,8 @@ const TASK_FIELDS = ['title', 'description', 'acceptanceCriteria', 'taskInstruct
 export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBody): TaskRow {
   const task = getTaskOrThrow(ctx, taskId);
   if (task.stage === 'discarded') throw new AppError('ILLEGAL_TRANSITION', 'discarded tasks cannot be edited', 409);
-  const { dependsOn, expectedInstructionsVersion, ...fields } = body;
+  const { dependsOn, contextLinks, expectedInstructionsVersion, ...fields } = body;
+  const contextChanged = contextLinks !== undefined && !sameContext(ctx.db, task.id, contextLinks);
   if (expectedInstructionsVersion !== undefined && task.instructionsVersion !== expectedInstructionsVersion) {
     throw new AppError('ILLEGAL_TRANSITION', 'Instructions have changed since you started editing. Check the latest version and try again.', 409);
   }
@@ -180,7 +188,7 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
       : value === task[key];
     if (same) delete fields[key];
   }
-  const taskChanged = TASK_FIELDS.some((key) => fields[key] !== undefined);
+  const taskChanged = contextChanged || TASK_FIELDS.some((key) => fields[key] !== undefined);
   const instructionsChanged = taskChanged || fields.reviewInstructions !== undefined;
   if (instructionsChanged && task.stage === 'done') {
     throw new AppError('ILLEGAL_TRANSITION', 'Completed tasks cannot receive new instructions.', 409);
@@ -212,7 +220,8 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
     }
   }
   let unpinned: string[] = [];
-  ctx.db.transaction((tx) => {
+  let connected: string[] = [];
+  const edited = ctx.db.transaction((tx) => {
     if (body.runNext) {
       // One "run next" task per board, moved to the top of Ready so the column shows it first.
       unpinned = tx
@@ -232,12 +241,18 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
       }
     }
     const changed = [...Object.keys(set), ...(dependsOn ? ['dependsOn'] : [])].filter((k) => k !== 'position');
+    if (contextChanged) {
+      connected = replaceContext(tx, task, contextLinks);
+      changed.push('contextLinks');
+    }
     if (instructionsChanged) {
       set.instructionsVersion = task.instructionsVersion + 1;
       if (taskChanged && (task.threadId || task.stage === 'implementing')) set.taskBriefChanged = true;
       set.reviewScore = null;
       set.reviewScoreReason = null;
-      if (task.stageReason === 'ai_passed' || task.stageReason === 'ai_unresolved') set.stageReason = 'instructions_changed';
+      if (['ai_passed', 'ai_unresolved', 'deferred_blockers', 'already_resolved', 'relevance_unclear'].includes(task.stageReason ?? '')) {
+        set.stageReason = 'instructions_changed';
+      }
       queueInstructionUpdate(tx, { ...task, ...set }, taskChanged ? 'task' : 'review');
     }
     if (Object.keys(set).length) tx.update(tasks).set({ ...set, updatedAt: nowIso() }).where(eq(tasks.id, taskId)).run();
@@ -246,9 +261,10 @@ export function patchTask(ctx: EngineContext, taskId: string, body: PatchTaskBod
       for (const d of new Set(dependsOn)) tx.insert(taskDeps).values({ taskId, dependsOnTaskId: d }).run();
     }
     if (changed.length) addEvent(tx, { boardId: task.boardId, taskId, type: 'task_edited', payload: { fields: changed } });
+    return changed.length > 0;
   });
-  emitTask(ctx, taskId);
-  for (const id of unpinned) emitTask(ctx, id);
+  emitTask(ctx, taskId, edited ? 'activity' : undefined);
+  for (const id of new Set([...unpinned, ...connected])) emitTask(ctx, id);
   if (
     instructionsChanged ||
     dependsOn ||

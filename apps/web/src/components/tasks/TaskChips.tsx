@@ -1,5 +1,5 @@
 import type { TaskView } from '@t3-orchestra/shared';
-import { milestoneKey, useOptionalBoardContext } from '@/components/board/BoardContext';
+import { milestoneKey, useOptionalBoardControls } from '@/components/board/BoardContext';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { stageLabel } from '@/lib/stage';
@@ -8,7 +8,7 @@ const chip = 'inline-flex h-[18px] items-center rounded-[4px] border px-1.5 text
 
 /** category · complexity · priority (only high coloured) · after #3 #4 (red when blocked). */
 export function TaskChips({ task, className }: { task: TaskView; className?: string }) {
-  const milestone = useOptionalBoardContext()?.milestones.find((m) => m.id === task.milestoneId);
+  const milestone = useOptionalBoardControls()?.milestones.find((m) => m.id === task.milestoneId);
   const blocked = new Set(task.blockedBy.map((d) => d.id));
   const waiting = new Set(task.waitingOn.map((d) => d.id));
   return (

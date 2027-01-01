@@ -4,12 +4,14 @@ import { execa } from 'execa';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_MODEL, STRICT_MODEL, type AgentSettings, type T3ModelCatalogView, type TaskView } from '@t3-orchestra/shared';
 import { runAction } from '../src/engine/actions.ts';
+import { deferFinding } from '../src/engine/findings.ts';
+import { taskDetailView } from '../src/db/views.ts';
 import { patchTask } from '../src/engine/tasks.ts';
 import { createApp } from '../src/http/app.ts';
 import { adapterCommand, catalogWithBindings, type StrictConfig } from '../src/strict/accounts.ts';
 import * as cli from '../src/strict/cli.ts';
 import { submitStrictTurn } from '../src/strict/transport.ts';
-import { implDone, reviewPass, setup, type Harness } from './harness.ts';
+import { implDone, reviewChanges, reviewPass, setup, type Harness } from './harness.ts';
 
 const selections: AgentSettings = {
   executorProvider: 'codex', executorModel: 'gpt-5.5', executorEffort: 'high',
@@ -142,6 +144,10 @@ describe('strict card to ACP dispatch', () => {
 
   it('runs implementation, reviewer, fixes and re-review in the correct account and isolated worktree', async () => {
     await prepare(selections, true);
+    let updatedDetails = false;
+    h.ctx.bus.subscribe((m) => {
+      if (m.event === 'task' && m.data.id === taskId && m.data.refresh === 'detail') updatedDetails = true;
+    });
     await start();
     // A card edit after acceptance must not alter the current turn.
     patchTask(h.ctx, taskId, { agentSettings: { subagentTargets: [{ provider: 'claudeAgent', model: 'claude-sonnet-5-5' }] } });
@@ -165,6 +171,7 @@ describe('strict card to ACP dispatch', () => {
     expect(h.task(taskId).stage).toBe('human_review');
     expect(fs.readFileSync(path.join(root, 'feature.ts'), 'utf8')).toContain('x = 2');
     expect((await execa('git', ['-C', root, 'status', '--porcelain'])).stdout).toBe('');
+    expect(updatedDetails).toBe(true);
     const history = h.runsOf(taskId).map((r) => r.agentRun!.strict!);
     expect(history.every((r) => r.status === 'completed' && r.calls.every((c) => c.status === 'completed'))).toBe(true);
     expect(history.map((r) => r.calls.map((c) => [c.role, c.provider, c.model, c.effort]))).toEqual([
@@ -176,6 +183,33 @@ describe('strict card to ACP dispatch', () => {
     expect(requests.some((r) => r.account === 'codex-work' && r.prompt.includes('x = 1'))).toBe(true);
     expect(requests.every((r) => !/Extra T3 instructions|@example.com|orchestra-strict-v1/.test(r.prompt))).toBe(true);
     expect(requests.filter((r) => r.model === 'claude-opus-5-5').every((r) => !r.prompt.includes('gpt-5.5-mini'))).toBe(true);
+  }, 30_000);
+
+  it.each([false, true])('checks deferred findings read-only in Strict mode, including helpers (attempted write=%s)', async (write) => {
+    await prepare(selections, true);
+    const source = h.newTask({ title: 'Source task' });
+    await runAction(h.ctx, source.id, 'start', {});
+    await h.finish(source.id, implDone());
+    await h.finish(source.id, reviewChanges('minor'));
+    const f = taskDetailView(h.db, source.id, { staleAfterMinutes: 15 })!.findingsList[0]!;
+    deferFinding(h.ctx, source.id, f.id, { action: 'link', taskId });
+    await start();
+    expect(h.openRun(taskId)?.kind).toBe('validate');
+    if (write) {
+      replies.push(delegate(1), { action: 'create', path: 'premature.txt', content: 'must not write' });
+      await expect(turn().submit()).rejects.toThrow();
+      expect(fs.existsSync(path.join(root, 'premature.txt'))).toBe(false);
+      expect(requests[1]?.prompt).toContain('Read-only relevance check');
+      return;
+    }
+    await complete(finish({ summary: 'Verified', checks: [{ findingId: f.id, status: 'confirmed', evidence: 'Read source' }] }));
+    expect(h.openRun(taskId)?.kind).toBe('implement');
+    expect(requests[0]?.prompt).toContain(f.id);
+    await complete({ action: 'create', path: 'fix.txt', content: 'checked' }, done);
+    expect(fs.readFileSync(path.join(root, 'fix.txt'), 'utf8')).toBe('checked');
+    await complete(pass);
+    expect(requests.at(-1)?.prompt).toContain('Read source');
+    expect(h.task(taskId).stageReason).toBe('ai_passed');
   }, 30_000);
 
   it('applies live task and review edits inside their original ACP turns', async () => {

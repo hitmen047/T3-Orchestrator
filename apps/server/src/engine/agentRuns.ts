@@ -1,6 +1,6 @@
 // Capture the request in the run transaction. Subsequent I/O uses that snapshot, never live board fields.
 import {
-  AUTO_MODEL, STRICT_MODEL, affectsThreadSelection, checkAgent, continuationChanges, isFinishedGroup, isStrictMode, needsSubagentCatalog,
+  AUTO_MODEL, STRICT_MODEL, affectsThreadSelection, checkAgent, continuationChanges, findingsAgent, isFinishedGroup, isStrictMode, needsSubagentCatalog,
   resolveAgentSettings, resolveSubagents, runOrdinal, subagentIssue, subagentModels, threadStatusGroup,
   type AgentRunSnapshot, type AgentSelection, type ResolvedSubagents, type T3ModelCatalogView,
 } from '@t3-orchestra/shared';
@@ -12,6 +12,7 @@ import { nextThreadSelection, observedSelection, verifySelection } from '../t3/a
 import type { StartThreadOptions, ThreadDetail, ThreadMessage } from '../t3/T3Client.ts';
 import type { DbOrTx, EngineContext } from './context.ts';
 import { instructionPrefix } from './instructions.ts';
+import { linkPrefix } from './findingContext.ts';
 
 const BACKGROUND_INSTRUCTION = [
   'Background mode (this turn only): The user is working in another application on the host.',
@@ -59,8 +60,8 @@ function subagentInstruction(s: ResolvedSubagents | undefined, review: boolean):
 }
 
 // Apply once after rendering (including user templates), leaving the response contract at the end.
-function promptPrefix({ backgroundMode, subagents, requested }: AgentRunSnapshot): string {
-  return (backgroundMode ? BACKGROUND_INSTRUCTION + '\n\n' : '') + subagentInstruction(subagents, requested.role === 'review');
+function promptPrefix({ backgroundMode, subagents, requested }: AgentRunSnapshot, validation = false): string {
+  return (backgroundMode ? BACKGROUND_INSTRUCTION + '\n\n' : '') + subagentInstruction(subagents, validation || requested.role === 'review');
 }
 
 function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
@@ -71,7 +72,8 @@ function previousSelection(tx: DbOrTx, taskId: string, threadId: string) {
 }
 
 function resumableMessage(kind: RunRow['kind']) {
-  return kind === 'fix' || kind === 'changes' || kind === 'followup' || kind === 'design' || kind === 'options';
+  // An implementation can also be a continuation after a successful relevance check.
+  return kind === 'implement' || kind === 'fix' || kind === 'changes' || kind === 'followup' || kind === 'design' || kind === 'options';
 }
 
 export function blockedRunReason(run: RunRow, reason: string) {
@@ -95,9 +97,16 @@ export function blockedMessage(ctx: EngineContext, task: TaskRow) {
 }
 
 export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
+  if (row.threadRole === 'findings') {
+    const settings = tx.select({ s: boards.findingsAssistant }).from(boards).where(eq(boards.id, row.boardId)).get()?.s;
+    if (!settings?.enabled) throw new Error('The findings assistant is disabled.');
+    row.agentRun = { requested: findingsAgent(settings), action: 'start', status: 'requested', changes: [] };
+    return;
+  }
   if (!row.taskId || row.external || (row.threadRole !== 'task' && row.threadRole !== 'review')) return;
   const board = tx.select().from(boards).where(eq(boards.id, row.boardId)).get()!;
   const task = tx.select().from(tasks).where(eq(tasks.id, row.taskId)).get()!;
+  const links = row.kind === 'pr' || row.kind === 'rebase' ? '' : linkPrefix(tx, task, row.threadRole, row.kind === 'validate');
   const requested = resolveAgentSettings(board, task, row.threadRole);
   const children = resolveSubagents(board, task, row.threadRole);
   const subagents = row.threadRole === 'review' && children.mode === 'default' ? undefined : children;
@@ -109,7 +118,7 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   row.agentRun = { requested, subagents, changes, action, status: 'requested' };
   if (task.agentSettings?.backgroundMode === true) row.agentRun.backgroundMode = true;
   if (row.threadRole === 'review' && task.threadId &&
-      (task.instructionsVersion || task.reviewInstructions || task.taskInstructions ||
+      (links || task.instructionsVersion || task.reviewInstructions || task.taskInstructions ||
         guardedSend(row) || guardedSettings(previousSelection(tx, task.id, task.threadId)))) {
     row.agentRun.reviewTarget = { threadId: task.threadId, runId: task.lastT3RunId };
   }
@@ -132,10 +141,10 @@ export function captureAgentRun(tx: DbOrTx, row: RunRow): void {
   }
   // A resumed thread still remembers its original request. Include the current brief on
   // follow-ups and fixes, even if the previous attempt to send a correction was blocked.
-  const brief = row.threadRole === 'task' && row.threadId && row.kind !== 'pr' && row.kind !== 'rebase'
-    ? instructionPrefix(task, 'task', task.taskBriefChanged) : '';
+  const continuation = row.threadRole === 'task' && row.threadId && !['pr', 'rebase', 'implement'].includes(row.kind);
+  const brief = links + (continuation ? instructionPrefix(task, 'task', row.kind !== 'validate' && (task.taskBriefChanged || !!links)) : '');
   if (brief) row.agentRun.taskBriefLength = brief.length;
-  row.promptText = promptPrefix(row.agentRun) + brief + row.promptText;
+  row.promptText = promptPrefix(row.agentRun, row.kind === 'validate') + brief + row.promptText;
 }
 
 export function recordAgentRun(ctx: EngineContext, run: RunRow, patch: Partial<AgentRunSnapshot>, acceptedId?: string) {

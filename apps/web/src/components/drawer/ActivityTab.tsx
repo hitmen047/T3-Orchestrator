@@ -1,6 +1,8 @@
-import type { EventView, RunStatus, RunView, TaskDetailView } from '@t3-orchestra/shared';
+import type { ActivityRun, EventView, RunStatus } from '@t3-orchestra/shared';
 import { Bot, ChevronDown, ChevronRight, ExternalLink, Info, Sparkles } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { useTaskActivity, useTaskRunText } from '@/api/tasks';
+import { Button } from '@/components/ui/button';
 import { Markdown } from '@/components/Markdown';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Elapsed } from '@/components/tasks/StatusLine';
@@ -23,7 +25,7 @@ const RUN_STATUS_VARIANT: Record<RunStatus, BadgeProps['variant']> = {
 
 const OPEN_STATUSES: ReadonlySet<RunStatus> = new Set(['starting', 'active', 'waiting']);
 
-function runTitle(r: RunView): string {
+function runTitle(r: ActivityRun): string {
   if (r.kind === 'review') return `AI review${r.round ? ` · round ${r.round}` : ''}`;
   if (r.kind === 'fix') return `Fix round ${r.round ?? ''}`.trim();
   return RUN_KIND_LABELS[r.kind] ?? r.kind;
@@ -35,6 +37,7 @@ function Collapsible({ label, children }: { label: string; children: ReactNode }
     <div>
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
       >
@@ -64,7 +67,23 @@ function RawBlock({ text }: { text: string }) {
   );
 }
 
-function RunItem({ run }: { run: RunView }) {
+function RunText({ taskId, runId, field, updateId }: {
+  taskId: string; runId: string; field: 'promptText' | 'resultRaw' | 'instructionUpdates'; updateId?: string;
+}) {
+  const query = useTaskRunText(taskId, runId);
+  if (query.isError) return (
+    <p className="text-xs text-destructive">
+      Could not load run details. <Button size="xs" variant="secondary" onClick={() => void query.refetch()}>Retry</Button>
+    </p>
+  );
+  if (!query.data) return <span className="text-xs text-muted-foreground">Loading run details…</span>;
+  const text = field === 'instructionUpdates'
+    ? query.data.instructionUpdates?.find((update) => update.id === updateId)?.text
+    : query.data[field];
+  return text ? <RawBlock text={text} /> : <p className="text-xs text-muted-foreground">Text unavailable.</p>;
+}
+
+const RunItem = memo(function RunItem({ taskId, run }: { taskId: string; run: ActivityRun }) {
   const open = OPEN_STATUSES.has(run.status);
   const started = toMs(run.startedAt);
   const finished = toMs(run.finishedAt);
@@ -109,21 +128,21 @@ function RunItem({ run }: { run: RunView }) {
             {run.error}
           </p>
         )}
-        {(run.resultRaw || run.promptText || !!run.instructionUpdates?.length) && (
+        {(run.hasResult || run.hasPrompt || run.instructionUpdates.length > 0) && (
           <div className="mt-2 flex flex-col gap-1.5">
-            {run.resultRaw && (
+            {run.hasResult && (
               <Collapsible label="Full last message">
-                <RawBlock text={run.resultRaw} />
+                <RunText taskId={taskId} runId={run.id} field="resultRaw" />
               </Collapsible>
             )}
-            {run.promptText && (
+            {run.hasPrompt && (
               <Collapsible label={run.agentRun && run.agentRun.status !== 'sent' ? 'Prepared prompt' : 'Prompt sent'}>
-                <RawBlock text={run.promptText} />
+                <RunText taskId={taskId} runId={run.id} field="promptText" />
               </Collapsible>
             )}
-            {run.instructionUpdates?.map((update, i) => (
+            {run.instructionUpdates.map((update, i) => (
               <Collapsible key={update.id} label={`${update.target === 'review' ? 'Reviewer' : 'Task'} update ${i + 1}`}>
-                <RawBlock text={update.text} />
+                <RunText taskId={taskId} runId={run.id} field="instructionUpdates" updateId={update.id} />
               </Collapsible>
             ))}
           </div>
@@ -131,7 +150,7 @@ function RunItem({ run }: { run: RunView }) {
       </div>
     </li>
   );
-}
+});
 
 const TONE: Record<string, string> = {
   default: 'bg-border-strong',
@@ -140,7 +159,7 @@ const TONE: Record<string, string> = {
   bad: 'bg-destructive',
 };
 
-function EventItem({ event }: { event: EventView }) {
+const EventItem = memo(function EventItem({ event }: { event: EventView }) {
   const d = describeEvent(event);
   return (
     <li className="relative flex items-baseline gap-2 pl-6 text-xs">
@@ -152,11 +171,16 @@ function EventItem({ event }: { event: EventView }) {
       </span>
     </li>
   );
-}
+});
 
-type Item = { kind: 'run'; at: number; run: RunView } | { kind: 'event'; at: number; event: EventView };
+type Item = { kind: 'run'; at: number; run: ActivityRun } | { kind: 'event'; at: number; event: EventView };
 
-export function ActivityTab({ task }: { task: TaskDetailView | null }) {
+const ACTIVITY_BATCH = 12;
+
+export const ActivityTab = memo(function ActivityTab({ taskId, activitySinceReview }: { taskId: string; activitySinceReview: boolean }) {
+  const [limit, setLimit] = useState(ACTIVITY_BATCH);
+  const history = useTaskActivity(taskId);
+  const task = history.data;
   const items = useMemo<Item[]>(() => {
     if (!task) return [];
     const out: Item[] = [
@@ -164,13 +188,18 @@ export function ActivityTab({ task }: { task: TaskDetailView | null }) {
       ...task.events.map((event) => ({ kind: 'event' as const, at: toMs(event.createdAt) ?? 0, event })),
     ];
     return out.sort((a, b) => b.at - a.at);
-  }, [task]);
+  }, [task?.runs, task?.events]);
 
+  if (history.isError) return (
+    <p className="flex items-center gap-2 text-xs text-destructive">
+      Could not load activity. <Button size="xs" variant="secondary" onClick={() => void history.refetch()}>Retry</Button>
+    </p>
+  );
   if (!task) return <p className="text-[13px] text-muted-foreground">Loading activity…</p>;
 
   return (
     <div className="flex flex-col gap-4">
-      {task.activitySinceReview && (
+      {activitySinceReview && (
         <div className="flex items-start gap-2 rounded-md border border-info/30 bg-info/8 p-2.5 text-xs">
           <Info className="mt-px size-3.5 shrink-0 text-info" />
           <span>
@@ -185,12 +214,17 @@ export function ActivityTab({ task }: { task: TaskDetailView | null }) {
       {items.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No activity yet. Runs and stage changes show up here.</p>
       ) : (
-        <ol className="relative flex flex-col gap-3 before:absolute before:top-2 before:bottom-2 before:left-[7.5px] before:w-px before:bg-border">
-          {items.map((it) =>
-            it.kind === 'run' ? <RunItem key={`r:${it.run.id}`} run={it.run} /> : <EventItem key={`e:${it.event.id}`} event={it.event} />,
+        <ol aria-label="Task activity" className="relative flex flex-col gap-3 before:absolute before:top-2 before:bottom-2 before:left-[7.5px] before:w-px before:bg-border">
+          {items.slice(0, limit).map((it) =>
+            it.kind === 'run' ? <RunItem key={`r:${it.run.id}`} taskId={taskId} run={it.run} /> : <EventItem key={`e:${it.event.id}`} event={it.event} />,
           )}
         </ol>
       )}
+      {limit < items.length && (
+        <Button size="sm" variant="secondary" onClick={() => setLimit((n) => n + ACTIVITY_BATCH)}>
+          Show older activity ({items.length - limit} remaining)
+        </Button>
+      )}
     </div>
   );
-}
+});

@@ -14,6 +14,8 @@
     "build": "pnpm --filter @t3-orchestra/web build && pnpm --filter @t3-orchestra/server build",
     "start": "pnpm --filter @t3-orchestra/server start",
     "test": "vitest run",
+    "test:dev": "cross-env T3ORCHESTRA_DEV_SMOKE=1 vitest run apps/server/test/devStartup.test.ts",
+    "test:performance": "pnpm --filter @t3-orchestra/web build && cross-env T3ORCHESTRA_PERF=1 vitest run --project web test/drawer.perf.ts --disableConsoleIntercept",
     "test:strict:t3": "pnpm --filter @t3-orchestra/server build && cross-env T3ORCHESTRA_ACP_SMOKE=1 vitest run apps/server/test/strictT3.test.ts",
     "typecheck": "pnpm -r typecheck",
     "db:generate": "pnpm --filter @t3-orchestra/server db:generate"

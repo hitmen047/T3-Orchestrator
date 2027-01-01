@@ -1,6 +1,6 @@
 import {
   AUTO_MODEL, DEFAULT_STRICT_SUBAGENTS, STRICT_MODEL, isStrictMode,
-  type AgentRunSnapshot, type AgentSelection, type RunView, type SubagentTarget,
+  type AgentRunSnapshot, type AgentSelection, type RunHeader, type SubagentTarget,
 } from '@t3-orchestra/shared';
 import { RUN_KIND_LABELS } from '@/lib/stage';
 import { relativeTime } from '@/lib/time';
@@ -120,7 +120,7 @@ export function AgentRunDetails({ snapshot }: { snapshot: AgentRunSnapshot }) {
   );
 }
 
-export function LastAgentRuns({ runs }: { runs: RunView[] }) {
+export function LastAgentRuns({ runs }: { runs: RunHeader[] }) {
   const latest = runs.at(-1);
   const previous = (['task', 'review'] as const).map((role) =>
     runs.findLast((r) => r.threadRole === role && r.agentRun?.status === 'sent'),

@@ -32,6 +32,7 @@ import type {
 import type { AppSettings, DesignChoice, ImplementResult, PlanAnswer, PlanResult, PlanTask, SpecQuestion } from './contracts.ts';
 import type { MarketingSourceView } from './marketing.ts';
 import type { AgentField, AgentRunSnapshot, AgentSettings } from './agentSettings.ts';
+import type { FindingCheck, FindingsAssistantSettings, TaskLinkView } from './findings.ts';
 import type { ProjectRunView, RunConfig } from './projectRun.ts';
 import type { KnowledgeBuildView } from './knowledge.ts';
 import type { SecurityAuditView, SecurityFindingView, SecurityOpenCounts, SecurityScanView } from './security.ts';
@@ -133,6 +134,7 @@ export interface BoardCounts {
 }
 
 export interface BoardView {
+  findingsAssistant?: FindingsAssistantSettings | null;
   agentSettings?: AgentSettings | null;
   id: string;
   name: string;
@@ -183,6 +185,9 @@ export interface BoardView {
   projectImport: ProjectImportView | null;
 }
 
+/** Task controls depend on project settings, independent of board-wide counts. */
+export type TaskBoardView = Omit<BoardView, 'counts' | 'nextTaskNumber' | 'updatedAt' | 'projectImport' | 'securityOpen'>;
+
 export interface TaskDepView {
   id: string;
   number: number;
@@ -200,6 +205,7 @@ export interface DiffStat {
 export interface InstructionUpdate {
   id: string;
   target: 'task' | 'review';
+  readOnly?: boolean;
   text: string;
   state: 'pending' | 'sending' | 'sent' | 'deferred';
 }
@@ -224,6 +230,7 @@ export interface ActiveRunView {
 
 export interface FindingCounts {
   open: Partial<Record<Severity, number>>;
+  deferred: number;
   total: number;
 }
 
@@ -235,6 +242,11 @@ export interface DesignSummaryView {
 }
 
 export interface TaskView {
+  /** Link IDs are enough to invalidate drawer data without broadcasting snapshots. */
+  linkIds: string[];
+  /** Source task numbers for active finding transfers. Manual context never triggers validation. */
+  originNumbers: number[];
+  findingCheck: FindingCheck | null;
   agentSettings?: AgentSettings | null;
   /** Previously stored legacy overrides explicitly cleared for the next send on this thread. */
   pendingAgentReset?: AgentField[];
@@ -283,6 +295,8 @@ export interface TaskView {
   resultMissing: boolean;
   prUrl: string | null;
   lastThreadStatus: string | null;
+  /** Also changes on consecutive external runs with identical diff statistics. */
+  lastT3RunId?: string | null;
   lastActivityAt: string | null;
   startedAt: string | null;
   completedAt: string | null;
@@ -490,16 +504,50 @@ export interface DesignRoundView {
   decidedAt: string | null;
 }
 
-export interface TaskDetailView extends TaskView {
+/** The timeline sends just enough to show each run and its disclosure controls. */
+export interface ActivityRun extends Omit<RunView, 'promptText' | 'resultRaw' | 'resultJson' | 'instructionUpdates'> {
+  hasPrompt: boolean;
+  hasResult: boolean;
+  instructionUpdates: Pick<InstructionUpdate, 'id' | 'target'>[];
+}
+
+export type TaskRunText = Pick<RunView, 'promptText' | 'resultRaw' | 'instructionUpdates'>;
+
+export interface TaskActivityView {
+  runs: ActivityRun[];
+  events: EventView[];
+}
+
+interface TaskReviewData {
   lastResult: ImplementResult | null;
   /** Screenshots of the current attempt, oldest first. */
   screenshots: ScreenshotView[];
   /** Every round of design options, oldest first (rounds survive Retry fresh). */
   designRounds: DesignRoundView[];
-  runs: RunView[];
   findingsList: FindingView[];
-  events: EventView[];
 }
+
+export type RunHeader = Pick<RunView, 'id' | 'kind' | 'threadId' | 'threadRole' | 'agentRun' | 'startedAt' | 'error'>;
+
+/** Additional data needed on first opening a drawer, without the activity log or link snapshots. */
+export interface TaskDrawerData extends TaskReviewData {
+  runs: RunHeader[];
+  autoApproveError: string | null;
+  /** Only live findings are in findingsList. IDs locate a deep-linked historical finding. */
+  historyIds: string[];
+}
+
+export interface TaskDrawerView extends TaskView, TaskDrawerData {
+  links: TaskLinkView[];
+}
+
+export interface TaskDetailView extends TaskView, TaskReviewData {
+  runs: RunView[];
+  events: EventView[];
+  links: TaskLinkView[];
+}
+
+export const FINDING_HISTORY_PAGE_SIZE = 10;
 
 export interface PlanVersionView {
   id: string;
@@ -573,6 +621,8 @@ export interface SpecRoundView {
 
 export interface DiffFile {
   path: string;
+  /** Source of a rename. Both names are literal repository-relative paths. */
+  previousPath?: string;
   added: number;
   removed: number;
   binary: boolean;
@@ -580,6 +630,7 @@ export interface DiffFile {
 
 export interface DiffView {
   base: string;
+  baseSha: string | null;
   head: string | null;
   branch: string | null;
   behindBy: number;
@@ -588,6 +639,12 @@ export interface DiffView {
   patch?: string;
   /** The patch was cut at the server's size cap (see `files` for the full list). */
   truncated?: boolean;
+}
+
+/** A patch is valid only for the exact pair of commits from its file list. */
+export interface DiffPatchView {
+  patch: string;
+  truncated: boolean;
 }
 
 /** POST /api/validate-project and /api/add-to-t3. */
@@ -679,7 +736,8 @@ export type ActionResponse = { ok: true; task: TaskView } | { ok: false; error: 
 
 /** Shape of every SSE message, keyed by `event:` name. */
 export interface StreamEvents {
-  task: TaskView;
+  /** Extra state changed outside the task row. Omitted on routine heartbeats. */
+  task: TaskView & { refresh?: 'activity' | 'detail' | 'base' };
   plan: PlanView;
   board: BoardView;
   health: HealthView;

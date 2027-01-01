@@ -28,6 +28,13 @@ import { dropRule, refusalReason, REORDERABLE } from './dropRules';
 import { SelectionBar } from './SelectionBar';
 import { CHECKABLE_LANES, useCheckedCards } from './useCheckedCards';
 
+// Recreating these options changes dnd-kit's activators for every card.
+const pointerOptions = { activationConstraint: { distance: 6 } };
+const keyboardOptions = {
+  coordinateGetter: sortableKeyboardCoordinates,
+  keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter'] },
+};
+
 // Prefer the card under the pointer, then the lane under the pointer, then the nearest corner
 // (keyboard dragging has no pointer).
 const collision: CollisionDetection = (args) => {
@@ -60,13 +67,7 @@ export function BoardColumns({ lanes, byLane, selectedId, collapsed, onToggleCol
   const [activeId, setActiveId] = useState<string | null>(null);
   const [overLane, setOverLane] = useState<BoardLane | null>(null);
 
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-      keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter'] },
-    }),
-  );
+  const sensors = useSensors(useSensor(PointerSensor, pointerOptions), useSensor(KeyboardSensor, keyboardOptions));
 
   const activeTask = useMemo(() => tasks.find((t) => t.id === activeId) ?? null, [tasks, activeId]);
   const sourceLane = activeTask ? laneFor(activeTask) : null;

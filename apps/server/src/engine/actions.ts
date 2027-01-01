@@ -1,17 +1,19 @@
 // User actions on tasks: POST /api/tasks/:id/actions/:action (spec §5.4–§5.8, §11.3, §13).
 import type { DesignChoice, TaskAction, TaskActionBody, TaskEvent } from '@t3-orchestra/shared';
-import { and, eq } from 'drizzle-orm';
-import { boards, designRounds, reviewFindings, type BoardRow, type TaskRow } from '../db/schema.ts';
+import { eq } from 'drizzle-orm';
+import { boards, designRounds, type BoardRow, type TaskRow } from '../db/schema.ts';
 import { buildTaskViews } from '../db/views.ts';
 import * as git from '../git/git.ts';
 import { isContextPath } from '../knowledge/files.ts';
 import { errorMessage, nowIso } from '../util.ts';
 import { blockedMessage } from './agentRuns.ts';
-import { addEvent, AppError, emitTask, getTaskOrThrow, viewCtx, type EngineContext } from './context.ts';
+import { AppError, getTaskOrThrow, viewCtx, type EngineContext } from './context.ts';
 import { awaitingDesign, describeChoice, designDir, designFilePath, designRoundsOf } from './designs.ts';
 import { refreshDiffStat } from './reconciler.ts';
-import { nextDesignDir, rerunReview, sendTaskMessage, startTaskThread } from './runs.ts';
+import { implementPrompt, nextDesignDir, rerunReview, sendTaskMessage, startTaskThread } from './runs.ts';
+import { needsValidation, requireValidatedWork } from './findingContext.ts';
 import { transition } from './transitions.ts';
+import { changeFinding } from './findings.ts';
 
 function apply(ctx: EngineContext, task: TaskRow, event: TaskEvent, o: Parameters<typeof transition>[3] = {}): TaskRow {
   const r = transition(ctx, task.id, event, { actor: 'user', ...o });
@@ -44,6 +46,7 @@ function requireNoDesignPending(task: TaskRow, what: string) {
 function approve(ctx: EngineContext, task: TaskRow, board: BoardRow, by: Approver): Promise<TaskRow> | TaskRow {
   if (task.stage !== 'human_review') throw new AppError('ILLEGAL_TRANSITION', 'only tasks in Human Review can be approved', 409);
   requireNoDesignPending(task, 'approve');
+  requireValidatedWork(ctx.db, task);
   if (board.mergeStrategy === 'manual') return apply(ctx, task, approveEvent(by, 'manual'), approverOptions(by, { strategy: 'manual' }));
   if (board.mergeStrategy === 'pr') return openPr(ctx, task, board.baseBranch, by);
   return localMerge(ctx, task, board.projectPath, board.baseBranch, by);
@@ -98,7 +101,7 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
       return apply(ctx, task, { type: 'user.move_to_backlog' }, {
         patch:
           task.stage === 'failed'
-            ? { threadId: null, threadLink: null, worktreePath: null, branch: null, attempt: task.attempt + 1, fixRound: 0, reviewRound: 0, lastT3RunId: null, activitySinceReview: false }
+            ? { threadId: null, threadLink: null, worktreePath: null, branch: null, attempt: task.attempt + 1, fixRound: 0, reviewRound: 0, lastT3RunId: null, activitySinceReview: false, findingCheck: null }
             : {},
       });
 
@@ -109,32 +112,41 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
       if (blocked) {
         // The composer retains an unsent draft. Only suppress an exact repeat of that draft.
         // A correction may be a substring of the original request or the surrounding template.
-        const { kind, message } = blocked;
+        const { kind } = blocked;
+        // The first implementation turn after validation includes the whole brief.
+        // Regenerate it so a correction made while blocked supersedes the original.
+        const message = kind === 'implement' ? implementPrompt(ctx, board, task, task.branch ?? '') : blocked.message;
         const clarification = `Latest user note (takes precedence): ${note}\n\n`;
         const repeated = message.startsWith(clarification) || (note && (kind === 'changes' || kind === 'followup') &&
           message.includes(note) && feedbackPrompt(ctx, task, kind, note) === message);
         return sendTaskMessage(ctx, taskId, {
-          ...blocked, message: note && !repeated ? clarification + message : message, event: { type: 'user.resume' }, actor: 'user',
+          ...blocked, userNote: note, message: note && !repeated ? clarification + message : message, event: { type: 'user.resume' }, actor: 'user',
         });
       }
       const message = ctx.prompts.render('resume', { num: task.number, status: task.lastThreadStatus ?? task.stageReason ?? 'unknown', note });
-      return sendTaskMessage(ctx, taskId, { kind: 'resume', message, event: { type: 'user.resume' }, actor: 'user' });
+      return sendTaskMessage(ctx, taskId, { kind: 'resume', message, userNote: note, event: { type: 'user.resume' }, actor: 'user' });
     }
 
     case 'retry-fresh':
       if (task.stage !== 'failed') throw new AppError('ILLEGAL_TRANSITION', 'only failed tasks can be retried', 409);
       return startTaskThread(ctx, taskId, 'user.retry_fresh', 'user');
 
+    case 'recheck-on-base':
+      if (task.stage !== 'human_review' || !task.findingCheck || !needsValidation(ctx.db, task)) {
+        throw new AppError('ILLEGAL_TRANSITION', 'Only a deferred task awaiting a relevance decision can be checked on a fresh branch.', 409);
+      }
+      return startTaskThread(ctx, taskId, 'user.recheck_on_base', 'user');
+
     case 'request-changes': {
       const feedback = requireText(body, 'Request changes');
       const message = feedbackPrompt(ctx, task, 'changes', feedback);
-      return sendTaskMessage(ctx, taskId, { kind: 'changes', message, event: { type: 'user.request_changes' }, actor: 'user', patch: { fixRound: 0 } });
+      return sendTaskMessage(ctx, taskId, { kind: 'changes', message, userNote: feedback, event: { type: 'user.request_changes' }, actor: 'user', patch: { fixRound: 0 } });
     }
 
     case 'send-message': {
       const text = requireText(body, 'Send message');
       const message = feedbackPrompt(ctx, task, 'followup', text);
-      return sendTaskMessage(ctx, taskId, { kind: 'followup', message, event: { type: 'user.send_message' }, actor: 'user' });
+      return sendTaskMessage(ctx, taskId, { kind: 'followup', message, userNote: text, event: { type: 'user.send_message' }, actor: 'user' });
     }
 
     case 'choose-design':
@@ -162,17 +174,10 @@ export async function runAction(ctx: EngineContext, taskId: string, action: Task
     case 'discard':
       return apply(ctx, task, { type: 'user.discard' });
 
+    case 'restore-finding':
     case 'dismiss-finding': {
       if (!body.findingId) throw new AppError('VALIDATION', 'findingId is required');
-      const res = ctx.db
-        .update(reviewFindings)
-        .set({ status: 'dismissed' })
-        .where(and(eq(reviewFindings.id, body.findingId), eq(reviewFindings.taskId, taskId)))
-        .run();
-      if (res.changes === 0) throw new AppError('NOT_FOUND', 'finding not found', 404);
-      addEvent(ctx.db, { boardId: task.boardId, taskId, type: 'finding_dismissed', payload: { findingId: body.findingId } });
-      emitTask(ctx, taskId);
-      return getTaskOrThrow(ctx, taskId);
+      return changeFinding(ctx, task, body.findingId, action === 'restore-finding');
     }
   }
 }

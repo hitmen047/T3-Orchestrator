@@ -16,6 +16,8 @@ export const TEMPLATE_NAMES = [
   'spec-refine',
   'spec-plan',
   'implement',
+  'validate-finding',
+  'finding-draft',
   'review',
   'fix',
   'changes',

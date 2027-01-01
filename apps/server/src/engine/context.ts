@@ -1,5 +1,5 @@
 // Everything the engine modules share.
-import type { ErrorCode } from '@t3-orchestra/shared';
+import type { ErrorCode, StreamEvents } from '@t3-orchestra/shared';
 import { eq } from 'drizzle-orm';
 import type { Bus } from '../bus.ts';
 import type { Config } from '../config.ts';
@@ -74,10 +74,10 @@ export function viewCtx(ctx: EngineContext) {
 }
 
 /** Pushes the task (and its board's counts) to SSE clients. */
-export function emitTask(ctx: EngineContext, taskId: string): void {
+export function emitTask(ctx: EngineContext, taskId: string, refresh?: StreamEvents['task']['refresh']): void {
   const v = taskView(ctx.db, taskId, viewCtx(ctx));
   if (!v) return;
-  ctx.bus.emit('task', v);
+  ctx.bus.emit('task', refresh ? { ...v, refresh } : v);
   emitBoard(ctx, v.boardId);
 }
 

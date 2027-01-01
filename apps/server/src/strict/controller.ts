@@ -27,6 +27,7 @@ export async function prepareStrict(ctx: EngineContext, run: RunRow, catalog: T3
   }
   if (!bindings) throw new StrictError('Could not verify the local Orchestra ACP accounts.');
   const plan = strictPlan(run.agentRun, bindings, catalog);
+  plan.validate = run.kind === 'validate';
   await checkSubscriptions(plan);
   return plan;
 }
@@ -61,7 +62,7 @@ async function execute(ctx: EngineContext, id: string, plan: StrictPlan, cwd: st
     if (!current?.strict || current.strict.status === 'failed') return;
     const strict = { ...current.strict, ...patch };
     ctx.db.update(runs).set({ agentRun: { ...current, strict } }).where(eq(runs.id, id)).run();
-    emitTask(ctx, row.taskId!);
+    emitTask(ctx, row.taskId!, 'detail');
   };
   const assertActive = () => {
     signal.throwIfAborted();
@@ -96,7 +97,7 @@ async function execute(ctx: EngineContext, id: string, plan: StrictPlan, cwd: st
     }
     save({ status: 'running' });
     const workspace = await openWorkspace({
-      project: board.projectPath, root, branch: task.branch, base: board.baseBranch, readOnly: plan.review, signal,
+      project: board.projectPath, root, branch: task.branch, base: board.baseBranch, readOnly: plan.review || !!plan.validate, signal,
       title: `#${task.number}: ${task.title}`,
     });
     const context = row.launch ? '' : [

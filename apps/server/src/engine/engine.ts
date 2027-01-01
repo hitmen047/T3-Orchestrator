@@ -1,6 +1,6 @@
 // Wires the engine together and owns the background loops.
-import type { DiffView } from '@t3-orchestra/shared';
-import { eq } from 'drizzle-orm';
+import type { DiffPatchView, DiffView } from '@t3-orchestra/shared';
+import { and, eq } from 'drizzle-orm';
 import { Bus } from '../bus.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/client.ts';
@@ -16,7 +16,7 @@ import { StrictDispatcher } from '../strict/controller.ts';
 import { HealthMonitor } from '../t3/health.ts';
 import type { T3Client } from '../t3/T3Client.ts';
 import { BackgroundWatch } from './background.ts';
-import { AppError, getTaskOrThrow, type EngineContext } from './context.ts';
+import { AppError, getBoardOrThrow, getTaskOrThrow, type EngineContext } from './context.ts';
 import { resumeGathering } from './imports.ts';
 import { PromptStore } from './prompts.ts';
 import { Reconciler } from './reconciler.ts';
@@ -26,6 +26,17 @@ const log = childLog('engine');
 
 /** Larger patches are cut at a file boundary; the file list stays complete. */
 const MAX_PATCH_CHARS = 3_000_000;
+
+function limitPatch(patch: string): DiffPatchView {
+  if (patch.length <= MAX_PATCH_CHARS) return { patch, truncated: false };
+  const nextFile = patch.lastIndexOf('\ndiff --git ', MAX_PATCH_CHARS - 1);
+  return { patch: patch.slice(0, nextFile > 0 ? nextFile + 1 : MAX_PATCH_CHARS), truncated: true };
+}
+
+function diffError(err: unknown, worktree: string): AppError {
+  if (err instanceof AppError) return err;
+  return new AppError('GIT_ERROR', `Could not read the worktree ${worktree}: ${(err as Error).message}`, 500);
+}
 
 export interface EngineOptions {
   db: Db;
@@ -49,6 +60,9 @@ export class Engine {
   readonly security: SecurityRefresher;
   private t3DownTimer: NodeJS.Timeout | null = null;
   private kickTimer: NodeJS.Timeout | null = null;
+  // Reuse the last file list for clicks in the open drawer. A different
+  // worktree or either commit changing forces a fresh path check.
+  private lastListing?: { worktree: string; baseSha: string; head: string; files: DiffView['files'] };
 
   constructor(o: EngineOptions) {
     const bus = new Bus();
@@ -142,29 +156,56 @@ export class Engine {
 
   async diff(taskId: string, full: boolean): Promise<DiffView> {
     const task = getTaskOrThrow(this.ctx, taskId);
-    const board = this.ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get()!;
-    const base = board.baseBranch;
-    if (!task.worktreePath || !task.branch) {
-      return { base, head: null, branch: task.branch, behindBy: 0, uncommitted: [], files: [], patch: full ? '' : undefined };
+    const base = getBoardOrThrow(this.ctx, task.boardId).baseBranch;
+    const worktree = task.worktreePath;
+    if (!worktree || !task.branch) {
+      return { base, baseSha: null, head: null, branch: task.branch, behindBy: 0, uncommitted: [], files: [], patch: full ? '' : undefined };
     }
     try {
-      const [files, uncommitted, head, behindBy] = await Promise.all([
-        git.diffFiles(task.worktreePath, base),
-        git.uncommitted(task.worktreePath),
-        git.headSha(task.worktreePath),
-        git.behindBy(board.projectPath, base, task.branch),
+      const revisions = git.diffRevisions(worktree, base);
+      const [{ baseSha, head }, files, uncommitted, behindBy, patch] = await Promise.all([
+        revisions,
+        revisions.then((r) => git.diffFiles(worktree, r.baseSha, r.head)),
+        git.uncommitted(worktree),
+        revisions.then((r) => git.behindBy(worktree, r.baseSha, r.head)),
+        full ? revisions.then((r) => git.diffPatch(worktree, r.baseSha, r.head)) : undefined,
       ]);
-      let patch = full ? await git.diffPatch(task.worktreePath, base) : undefined;
-      const truncated = patch !== undefined && patch.length > MAX_PATCH_CHARS;
-      if (patch !== undefined && truncated) {
-        const lastFileStart = patch.lastIndexOf('\ndiff --git ', MAX_PATCH_CHARS);
-        patch = patch.slice(0, lastFileStart > 0 ? lastFileStart + 1 : MAX_PATCH_CHARS);
-      }
+      this.lastListing = { worktree, baseSha, head, files };
       const stat = git.summarize(files);
-      this.ctx.db.update(tasks).set({ diffStat: stat }).where(eq(tasks.id, taskId)).run();
-      return { base, head, branch: task.branch, behindBy, uncommitted, files, patch, truncated };
+      const prev = task.diffStat;
+      if (!prev || stat.added !== prev.added || stat.removed !== prev.removed || stat.files !== prev.files) {
+        this.ctx.db.update(tasks).set({ diffStat: stat })
+          .where(and(eq(tasks.id, taskId), eq(tasks.updatedAt, task.updatedAt))).run();
+      }
+      return { base, baseSha, head, branch: task.branch, behindBy, uncommitted, files, ...(patch !== undefined && limitPatch(patch)) };
     } catch (err) {
-      throw new AppError('GIT_ERROR', `Could not read the worktree ${task.worktreePath}: ${(err as Error).message}`, 500);
+      throw diffError(err, worktree);
+    }
+  }
+
+  /** Get only patch text. Never pass client-supplied revisions or pathspecs to Git. */
+  async diffPatch(taskId: string, expected: { baseSha: string; head: string; path?: string }): Promise<DiffPatchView> {
+    const task = getTaskOrThrow(this.ctx, taskId);
+    const base = getBoardOrThrow(this.ctx, task.boardId).baseBranch;
+    const worktree = task.worktreePath;
+    const stale = () => new AppError('ILLEGAL_TRANSITION', 'The branch changed. Refresh the file list.', 409);
+    if (!worktree || !task.branch) throw stale();
+    try {
+      const { baseSha, head } = await git.diffRevisions(worktree, base);
+      if (head !== expected.head || baseSha !== expected.baseSha) throw stale();
+      let selection;
+      if (expected.path !== undefined) {
+        const last = this.lastListing;
+        const files = last?.worktree === worktree && last.head === head && last.baseSha === baseSha
+          ? last.files
+          : await git.diffFiles(worktree, baseSha, head);
+        const file = files.find((f) => f.path === expected.path);
+        if (!file) throw new AppError('NOT_FOUND', 'This file is not in the diff.', 404);
+        selection = { file, files };
+      }
+      return limitPatch(await git.diffPatch(worktree, baseSha, head, selection));
+    } catch (err) {
+      throw diffError(err, worktree);
     }
   }
 }

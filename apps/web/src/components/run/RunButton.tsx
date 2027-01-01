@@ -1,6 +1,6 @@
 // "Run project" control for the board toolbar (root checkout) and the task drawer (the task's worktree).
 // Run starts the best detected way at once and opens the panel; the caret opens it to choose.
-import { isLiveRunStatus, type BoardView, type TaskView } from '@t3-orchestra/shared';
+import { isLiveRunStatus, type TaskBoardView, type TaskView } from '@t3-orchestra/shared';
 import { ChevronDown, ExternalLink, Play, Square } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isApiError } from '@/api/client';
@@ -12,7 +12,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { RunPanel, shortUrl, StatusDot, stopHint, type RunPanelView } from './RunPanel';
 
-export function RunButton({ board, task }: { board: BoardView; task?: TaskView }) {
+export function RunButton({ board, task }: { board: TaskBoardView; task?: TaskView }) {
   const target = useMemo(() => ({ boardId: board.id, taskId: task?.id ?? null }), [board.id, task?.id]);
   const run = useTargetRun(target);
   const start = useStartRun();

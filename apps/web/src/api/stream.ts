@@ -4,7 +4,7 @@ import type { AppSettings, BoardView, StreamEvents, TaskView } from '@t3-orchest
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useNavigate, type NavigateFunction } from 'react-router';
 import { toast } from 'sonner';
-import { applyBoard, applyMilestone, applyPlan, applyTask, cachedTaskLists, removeMilestone, removeTask } from './cache';
+import { applyBoard, applyMilestone, applyPlan, applyTaskPush, cachedTaskLists, refreshAfterStreamGap, removeMilestone, removeTask } from './cache';
 import { applyIdea, applyIdeaBatch, toastIdeas } from './ideas';
 import { toastImport } from './imports';
 import { applyMarketingSource, removeMarketingSource } from './marketing';
@@ -102,6 +102,10 @@ export function useEventStream(): void {
   useEffect(() => {
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    let cursor = '';
+    let awaitingCursor = false;
+    let gap = false;
     let attempt = 0;
     let connectedOnce = false;
     let hadError = false;
@@ -109,8 +113,19 @@ export function useEventStream(): void {
 
     const on = <K extends keyof StreamEvents>(source: EventSource, name: K, fn: (data: StreamEvents[K]) => void) => {
       source.addEventListener(name, (ev) => {
-        const data = parse<StreamEvents[K]>((ev as MessageEvent<string>).data);
-        if (data) fn(data);
+        if (disposed || source !== es) return;
+        const message = ev as MessageEvent<string>;
+        const data = parse<StreamEvents[K]>(message.data);
+        if (!data) return;
+        if (awaitingCursor) {
+          awaitingCursor = false;
+          // The initial health message reports the newest event on the server.
+          // No replay is needed when it matches our last delivered event.
+          if (name !== 'health' || !cursor || cursor !== message.lastEventId) gap = true;
+          if (!gap) clearTimeout(syncTimer);
+        }
+        cursor = message.lastEventId;
+        fn(data);
       });
     };
 
@@ -123,14 +138,23 @@ export function useEventStream(): void {
       source.onopen = () => {
         attempt = 0;
         setStatus('open');
-        // No replay on the server: anything we missed while disconnected is refetched.
-        if (connectedOnce || hadError) void qc.invalidateQueries();
+        awaitingCursor = connectedOnce || hadError;
+        if (awaitingCursor) {
+          clearTimeout(syncTimer);
+          // Collapse rapid reconnects and also handle servers with no cursor.
+          syncTimer = setTimeout(() => {
+            awaitingCursor = false;
+            gap = false;
+            void refreshAfterStreamGap(qc);
+          }, 400);
+        }
         connectedOnce = true;
         hadError = false;
       };
       source.onerror = () => {
         if (disposed) return;
         hadError = true;
+        clearTimeout(syncTimer);
         setStatus('reconnecting');
         if (source.readyState === EventSource.CLOSED) {
           // The browser gave up (non-200 or wrong content type): retry ourselves with backoff.
@@ -140,7 +164,7 @@ export function useEventStream(): void {
         }
       };
 
-      on(source, 'task', (task) => applyTask(qc, task));
+      on(source, 'task', (task) => applyTaskPush(qc, task));
       on(source, 'task_removed', (ev) => removeTask(qc, ev));
       on(source, 'milestone', (m) => applyMilestone(qc, m));
       on(source, 'milestone_removed', (ev) => removeMilestone(qc, ev));
@@ -181,6 +205,7 @@ export function useEventStream(): void {
     return () => {
       disposed = true;
       clearTimeout(retryTimer);
+      clearTimeout(syncTimer);
       es?.close();
     };
   }, [qc]);

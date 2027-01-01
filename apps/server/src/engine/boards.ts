@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_BOARD_SETTINGS, mergeAgentSettings, type CreateBoardBody, type PatchBoardBody, type ProjectValidation } from '@t3-orchestra/shared';
 import { eq, isNull } from 'drizzle-orm';
-import { boards, events, milestones, planSpecRounds, planVersions, plans, reviewFindings, runs, taskDeps, tasks, type BoardRow } from '../db/schema.ts';
+import { boards, events, milestones, planSpecRounds, planVersions, plans, reviewFindings, runs, taskDeps, taskLinks, tasks, type BoardRow } from '../db/schema.ts';
 import { boardView } from '../db/views.ts';
 import * as git from '../git/git.ts';
 import { countFiles, protectedFolder } from '../project-setup/folders.ts';
@@ -121,6 +121,7 @@ export async function createBoard(ctx: EngineContext, body: CreateBoardBody): Pr
     contextAutoBuild: true,
     contextInPrompts: true,
     ...defaults,
+    findingsAssistant: defaults.findingsAssistant ?? null,
     ...stripUndefined(settings),
     agentSettings: mergeAgentSettings(defaults.agentSettings, settings.agentSettings),
     nextTaskNumber: 1,
@@ -185,6 +186,7 @@ export function exportBoard(ctx: EngineContext, id: string) {
     board,
     tasks: taskRows,
     taskDeps: ctx.db.select().from(taskDeps).all().filter((d) => ids.has(d.taskId)),
+    taskLinks: ctx.db.select().from(taskLinks).where(eq(taskLinks.boardId, id)).all(),
     plans: planRows,
     milestones: ctx.db.select().from(milestones).where(eq(milestones.boardId, id)).all(),
     planVersions: ctx.db.select().from(planVersions).all().filter((v) => planIds.has(v.planId)),

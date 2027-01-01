@@ -1,6 +1,7 @@
 // Row → view-model mapping for the REST API and SSE.
 import {
   columnFor,
+  FINDING_HISTORY_PAGE_SIZE,
   OPEN_RUN_STATUSES,
   SECURITY_SEVERITIES,
   SLOT_STAGES,
@@ -29,13 +30,16 @@ import {
   type RunView,
   type ScreenshotView,
   type SecurityOpenCounts,
-  type Severity,
+  type TaskActivityView,
+  type TaskRunText,
   type TaskDepView,
+  type TaskDrawerData,
   type TaskDetailView,
   type TaskView,
 } from '@t3-orchestra/shared';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
+import { linkSummariesFor, taskLinkViews } from './taskLinks.ts';
 import {
   boards,
   designRounds,
@@ -110,29 +114,16 @@ function openRunsFor(db: Db, taskIds: string[]): Map<string, RunRow> {
 function findingCountsFor(db: Db, taskIds: string[]): Map<string, FindingCounts> {
   const out = new Map<string, FindingCounts>();
   if (taskIds.length === 0) return out;
-  const rows = db
-    .select({
-      taskId: reviewFindings.taskId,
-      severity: reviewFindings.severity,
-      status: reviewFindings.status,
-      runId: reviewFindings.runId,
-      runStartedAt: runs.startedAt,
-    })
+  // A review supersedes old open rows. Deliberate transfers and manually restored
+  // findings survive later rounds, including a fresh attempt with round numbers reset.
+  const rows = db.select({ taskId: reviewFindings.taskId, severity: reviewFindings.severity, status: reviewFindings.status })
     .from(reviewFindings)
-    .innerJoin(runs, eq(runs.id, reviewFindings.runId))
-    .where(inArray(reviewFindings.taskId, taskIds))
-    .all();
-  // Only the latest review run's findings count as current (rounds restart on Retry fresh).
-  const latest = new Map<string, { runId: string; at: string }>();
+    .where(and(inArray(reviewFindings.taskId, taskIds), inArray(reviewFindings.status, ['open', 'deferred']))).all();
   for (const r of rows) {
-    const cur = latest.get(r.taskId);
-    if (!cur || r.runStartedAt > cur.at) latest.set(r.taskId, { runId: r.runId, at: r.runStartedAt });
-  }
-  for (const r of rows) {
-    if (r.runId !== latest.get(r.taskId)?.runId) continue;
-    const c = out.get(r.taskId) ?? { open: {}, total: 0 };
+    const c: FindingCounts = out.get(r.taskId) ?? { open: {}, deferred: 0, total: 0 };
     c.total++;
-    if (r.status === 'open') c.open[r.severity as Severity] = (c.open[r.severity as Severity] ?? 0) + 1;
+    if (r.status === 'deferred') c.deferred++;
+    else c.open[r.severity] = (c.open[r.severity] ?? 0) + 1;
     out.set(r.taskId, c);
   }
   return out;
@@ -174,6 +165,7 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
   const deps = depViewsFor(db, ids);
   const open = openRunsFor(db, ids);
   const findings = findingCountsFor(db, ids);
+  const links = linkSummariesFor(db, ids);
   const designs = designSummariesFor(db, ids);
   const now = ctx.now ?? Date.now();
 
@@ -231,6 +223,7 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
       resultMissing: t.resultMissing,
       prUrl: t.prUrl,
       lastThreadStatus: t.lastThreadStatus,
+      lastT3RunId: t.lastT3RunId,
       lastActivityAt: t.lastActivityAt,
       startedAt: t.startedAt,
       completedAt: t.completedAt,
@@ -239,7 +232,10 @@ export function buildTaskViews(db: Db, rows: TaskRow[], ctx: ViewCtx): TaskView[
       blockedBy: d.filter((x) => x.stage === 'failed' || x.stage === 'discarded'),
       waitingOn: d.filter((x) => x.stage !== 'done'),
       activeRun: activeRunView(run, t, background),
-      findings: findings.get(t.id) ?? { open: {}, total: 0 },
+      findings: findings.get(t.id) ?? { open: {}, deferred: 0, total: 0 },
+      linkIds: links.get(t.id)?.ids ?? [],
+      originNumbers: links.get(t.id)?.origins ?? [],
+      findingCheck: t.findingCheck,
       design: designs.get(t.id) ?? null,
       diffStat: t.diffStat ?? null,
       quietMinutes,
@@ -307,27 +303,96 @@ export function eventView(e: EventRow): EventView {
   return { ...e, payload: e.payload ?? {} };
 }
 
-export function taskDetailView(
-  db: Db,
-  id: string,
-  ctx: ViewCtx,
-  screenshotsOf: (task: { id: string; attempt: number }) => ScreenshotView[] = () => [],
-  designsOf: (task: TaskView) => DesignRoundView[] = () => [],
-): TaskDetailView | null {
-  const base = taskView(db, id, ctx);
-  if (!base) return null;
-  const row = db.select({ lastResult: tasks.lastResult, attempt: tasks.attempt }).from(tasks).where(eq(tasks.id, id)).get();
-  const runRows = db.select().from(runs).where(eq(runs.taskId, id)).orderBy(asc(runs.startedAt)).all();
-  const findingRows = db.select().from(reviewFindings).where(eq(reviewFindings.taskId, id)).orderBy(desc(reviewFindings.round)).all();
-  const eventRows = db.select().from(events).where(eq(events.taskId, id)).orderBy(desc(events.id)).limit(200).all();
+function recentTaskEvents(db: Db, id: string) {
+  return db.select().from(events).where(eq(events.taskId, id)).orderBy(desc(events.id)).limit(200).all();
+}
+
+export function taskActivityView(db: Db, id: string): TaskActivityView {
+  const rows = db.select({
+    id: runs.id, kind: runs.kind, threadId: runs.threadId, threadRole: runs.threadRole, threadLink: runs.threadLink,
+    status: runs.status, round: runs.round, agentRun: runs.agentRun, error: runs.error, external: runs.external,
+    startedAt: runs.startedAt, finishedAt: runs.finishedAt, instructionUpdates: runs.instructionUpdates,
+    hasPrompt: sql`${runs.promptText} <> ''`.mapWith(Boolean),
+    hasResult: sql`coalesce(${runs.resultRaw} <> '', 0)`.mapWith(Boolean),
+    summary: sql<string | null>`case when json_type(${runs.resultJson}, '$.summary') = 'text'
+      then json_extract(${runs.resultJson}, '$.summary') end`,
+  }).from(runs).where(eq(runs.taskId, id)).orderBy(asc(runs.startedAt)).all();
   return {
-    ...base,
+    runs: rows.map(({ instructionUpdates, ...run }) => ({
+      ...run, instructionUpdates: (instructionUpdates ?? []).map(({ id, target }) => ({ id, target })),
+    })),
+    events: recentTaskEvents(db, id).reverse().map(eventView),
+  };
+}
+
+export function taskRunText(db: Db, taskId: string, runId: string): TaskRunText | null {
+  const row = db.select({
+    promptText: runs.promptText, resultRaw: runs.resultRaw, instructionUpdates: runs.instructionUpdates,
+  }).from(runs).where(and(eq(runs.taskId, taskId), eq(runs.id, runId))).get();
+  if (!row) return null;
+  return { promptText: row.promptText, resultRaw: row.resultRaw, instructionUpdates: row.instructionUpdates ?? undefined };
+}
+
+type ScreenshotsOf = (task: { id: string; attempt: number }) => ScreenshotView[];
+type DesignsOf = (task: TaskView) => DesignRoundView[];
+
+function taskReviewData(db: Db, base: TaskView, screenshotsOf: ScreenshotsOf, designsOf: DesignsOf, liveOnly: boolean) {
+  const id = base.id;
+  const row = db.select({ lastResult: tasks.lastResult, attempt: tasks.attempt }).from(tasks).where(eq(tasks.id, id)).get();
+  const findingRows = db.select().from(reviewFindings).where(and(
+    eq(reviewFindings.taskId, id),
+    liveOnly ? inArray(reviewFindings.status, ['open', 'deferred']) : undefined,
+  )).orderBy(desc(reviewFindings.round)).all();
+  return {
     lastResult: (row?.lastResult as ImplementResult | null) ?? null,
     screenshots: row ? screenshotsOf({ id, attempt: row.attempt }) : [],
     designRounds: designsOf(base),
-    runs: runRows.map(runView),
     findingsList: findingRows.map(findingView),
-    events: eventRows.reverse().map(eventView),
+  };
+}
+
+function historicalFindings(id: string) {
+  return and(eq(reviewFindings.taskId, id), inArray(reviewFindings.status, ['addressed', 'dismissed']));
+}
+
+export function findingHistoryPage(db: Db, id: string, page: number) {
+  return db.select().from(reviewFindings).where(historicalFindings(id))
+    .orderBy(desc(reviewFindings.round), asc(reviewFindings.id))
+    .limit(FINDING_HISTORY_PAGE_SIZE).offset(page * FINDING_HISTORY_PAGE_SIZE).all().map(findingView);
+}
+
+/** Do not read large prompt/result columns or the bodies of closed findings for the drawer. */
+export function taskDrawerData(
+  db: Db, base: TaskView, screenshotsOf: ScreenshotsOf, designsOf: DesignsOf,
+): TaskDrawerData {
+  const { id } = base;
+  const headers = db.select({
+    id: runs.id, kind: runs.kind, threadId: runs.threadId, threadRole: runs.threadRole,
+    agentRun: runs.agentRun, startedAt: runs.startedAt, error: runs.error,
+  }).from(runs).where(eq(runs.taskId, id)).orderBy(asc(runs.startedAt)).all();
+  const historyIds = db.select({ id: reviewFindings.id }).from(reviewFindings).where(historicalFindings(id))
+    .orderBy(desc(reviewFindings.round), asc(reviewFindings.id)).all().map((f) => f.id);
+  let autoApproveError: string | null = null;
+  if (base.stage === 'human_review' && base.reviewScore !== null) {
+    const recent = recentTaskEvents(db, id);
+    const pass = recent.find((e) => e.type === 'stage_changed' && e.payload?.event === 'review.pass');
+    const failed = pass && recent.find((e) => e.type === 'auto_approve_failed' && e.runId === pass.runId);
+    if (failed) autoApproveError = String(failed.payload?.message ?? 'unknown error');
+  }
+  return { ...taskReviewData(db, base, screenshotsOf, designsOf, true), runs: headers, historyIds, autoApproveError };
+}
+
+export function taskDetailView(
+  db: Db, id: string, ctx: ViewCtx, screenshotsOf: ScreenshotsOf = () => [], designsOf: DesignsOf = () => [],
+): TaskDetailView | null {
+  const base = taskView(db, id, ctx);
+  if (!base) return null;
+  return {
+    ...base,
+    ...taskReviewData(db, base, screenshotsOf, designsOf, false),
+    runs: db.select().from(runs).where(eq(runs.taskId, id)).orderBy(asc(runs.startedAt)).all().map(runView),
+    events: recentTaskEvents(db, id).reverse().map(eventView),
+    links: taskLinkViews(db, id),
   };
 }
 
@@ -409,6 +474,7 @@ export function boardView(db: Db, b: BoardRow): BoardView {
     plannerModel: b.plannerModel,
     reviewerModel: b.reviewerModel,
     agentSettings: b.agentSettings,
+    findingsAssistant: b.findingsAssistant,
     autoApproveBelow: b.autoApproveBelow,
     nextTaskNumber: b.nextTaskNumber,
     observedRuntimeMode: b.observedRuntimeMode,

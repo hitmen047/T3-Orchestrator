@@ -1,6 +1,8 @@
 // Result block extraction + validation (spec §9.1).
 import {
   AuditResult,
+  FindingAnalysisResult,
+  RelevanceResult,
   formatZodIssues,
   IdeasResult,
   ImplementResult,
@@ -61,6 +63,8 @@ export const parsePlanResult = (m: readonly string[]): ParseOutcome<PlanResultT>
 export const parseSpecResult = (m: readonly string[]): ParseOutcome<SpecResultT> => parseWith(SpecResult, m);
 export const parseImplementResult = (m: readonly string[]): ParseOutcome<ImplementResultT> => parseWith(ImplementResult, m);
 export const parseReviewResult = (m: readonly string[]): ParseOutcome<ReviewResultT> => parseWith(ReviewResult, m);
+export const parseRelevanceResult = (m: readonly string[]): ParseOutcome<RelevanceResult> => parseWith(RelevanceResult, m);
+export const parseFindingAnalysis = (m: readonly string[]): ParseOutcome<FindingAnalysisResult> => parseWith(FindingAnalysisResult, m);
 export const parseIdeasResult = (m: readonly string[]): ParseOutcome<IdeasResultT> => parseWith(IdeasResult, m);
 export const parseMarketingResult = (m: readonly string[]): ParseOutcome<MarketingResultT> => parseWith(MarketingResult, m);
 export const parseImportResult = (m: readonly string[]): ParseOutcome<ImportResultT> => parseWith(ImportResult, m);

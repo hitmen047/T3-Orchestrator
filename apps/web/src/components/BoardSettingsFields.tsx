@@ -8,6 +8,7 @@ import {
   type AcceptInto,
   type AgentSettings,
   type BoardSettings,
+  type FindingsAssistantSettings,
   type MergeStrategy,
   type ReviewStrictness,
 } from '@t3-orchestra/shared';
@@ -15,6 +16,11 @@ import { useState } from 'react';
 import { usePatchSettings, useT3Models } from '@/api/settings';
 import { AgentSettingsFields, agentPatch } from '@/components/AgentSettingsFields';
 import { FieldRow, NumberInput, SwitchRow } from '@/components/fields';
+import {
+  FindingsAssistantFields,
+  invalidFindingsAssistant,
+  sameFindingsAssistant,
+} from '@/components/FindingsAssistantFields';
 import { ModelSelect, modelsOf, ProviderSelect } from '@/components/ModelSelect';
 import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
@@ -95,6 +101,36 @@ function AgentDefaults({ value }: { value: BoardSettings }) {
           <Button size="xs" disabled={patch.isPending || incompleteSubagents(agentSettings)} onClick={() =>
             patch.mutate({ boardDefaults: { agentSettings } }, { onSuccess: () => setDraft({}) })
           }>Save agent defaults</Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The app defaults page auto-saves scalar fields. Save related assistant settings as a single valid object. */
+function FindingsAssistantDefaults({ value }: { value: BoardSettings }) {
+  const [draft, setDraft] = useState<FindingsAssistantSettings | undefined>(undefined);
+  const patch = usePatchSettings();
+  const current = draft ?? value.findingsAssistant;
+  const dirty = draft !== undefined && !sameFindingsAssistant(value.findingsAssistant, draft);
+  return (
+    <>
+      <FindingsAssistantFields
+        value={current}
+        onChange={(next) => setDraft(sameFindingsAssistant(value.findingsAssistant, next) ? undefined : next)}
+        disabled={patch.isPending}
+      />
+      {(patch.isPending || dirty) && (
+        <div className="mt-3 flex justify-end gap-1.5">
+          <Button size="xs" variant="ghost" disabled={patch.isPending} onClick={() => setDraft(undefined)}>Cancel</Button>
+          <Button
+            size="xs"
+            disabled={patch.isPending || !dirty || invalidFindingsAssistant(draft)}
+            onClick={() => {
+              if (!draft) return;
+              patch.mutate({ boardDefaults: { findingsAssistant: draft } }, { onSuccess: () => setDraft(undefined) });
+            }}
+          >Save findings assistant defaults</Button>
         </div>
       )}
     </>
@@ -198,6 +234,14 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
           options={MERGE_STRATEGIES.map((v) => ({ value: v, label: MERGE_LABELS[v] }))}
         />
       </FieldRow>
+      <div className="min-w-0 py-2.5">
+        {mode === 'change' ? (
+          <FindingsAssistantFields
+            value={value.findingsAssistant}
+            onChange={(findingsAssistant) => onChange({ findingsAssistant })}
+          />
+        ) : <FindingsAssistantDefaults value={value} />}
+      </div>
       <div className="pt-3">
         <h4 className="text-xs font-semibold">Shared defaults and planner</h4>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -241,6 +285,7 @@ export function BoardSettingsFields({ value, onChange, mode = 'blur', hideSchedu
 /** Pick the BoardSettings fields out of a BoardView. */
 export function boardSettingsOf(b: BoardSettings): BoardSettings {
   return {
+    findingsAssistant: b.findingsAssistant,
     agentSettings: b.agentSettings,
     autoRun: b.autoRun,
     maxParallel: b.maxParallel,

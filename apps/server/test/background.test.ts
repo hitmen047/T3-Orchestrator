@@ -24,15 +24,21 @@ async function endedInBackground(work: Parameters<Harness['fake']['setBackground
   await h.tick();
   h.fake.finishRun(threadId, "The full integration suite is still running in the background. I'll report its result when it finishes.");
   h.fake.setBackground(threadId, work);
+  let refreshedActivity = false;
+  const unsubscribe = h.ctx.bus.subscribe((m) => {
+    if (m.event === 'task' && m.data.id === t.id && m.data.refresh === 'activity') refreshedActivity = true;
+  });
   await h.tick();
-  return { taskId: t.id, threadId };
+  unsubscribe();
+  return { taskId: t.id, threadId, refreshedActivity };
 }
 
 const view = (taskId: string) => taskView(h.db, taskId, viewCtx(h.ctx))!;
 
 describe('a turn that ends while background work runs', () => {
   it('keeps the task implementing until T3 resumes the agent and it ends with its result', async () => {
-    const { taskId, threadId } = await endedInBackground();
+    const { taskId, threadId, refreshedActivity } = await endedInBackground();
+    expect(refreshedActivity).toBe(true);
     expect(h.task(taskId).stage).toBe('implementing');
     expect(h.openRun(taskId)!.kind).toBe('implement');
     expect(view(taskId).activeRun!.background).toEqual(['Run the full integration suite']);

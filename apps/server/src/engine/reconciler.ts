@@ -23,15 +23,18 @@ import { backgroundLabel } from './background.ts';
 import { addEvent, emitPlan, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { collectOptions, designDir, insertDesignRound, nextDesignRound } from './designs.ts';
 import { finalizeIdeas, ideasAttention } from './ideas.ts';
+import { finalizeFindingAnalysis } from './findingAssistant.ts';
+import { checkRelevance, needsValidation, originIds, partitionReview, validationWorktreeIssue } from './findingContext.ts';
 import { finalizeImport, importAttention } from './imports.ts';
 import { acknowledgedUpdate, steerActiveRun, steerMessage } from './instructions.ts';
 import { finalizeKnowledge, knowledgeAttention } from './knowledge.ts';
 import { adoptChatRuns, chatsToSync, finalizeInsight, insightAttention, insightProgress } from './insights.ts';
-import { parseImplementResult, parsePlanResult, parseReviewResult, parseSpecResult } from './results.ts';
+import { parseImplementResult, parsePlanResult, parseRelevanceResult, parseReviewResult, parseSpecResult } from './results.ts';
 import { finalizeAudit, securityAttention } from './security.ts';
 import { ThreadSettler } from './settle.ts';
 import {
   finishRun,
+  implementPrompt,
   insertRun,
   launching,
   launchRun,
@@ -40,6 +43,7 @@ import {
   recordBoardFacts,
   recoverStartingRun,
   reviewRunFor,
+  validationPrompt,
   isRunStarted,
   threadMissing,
 } from './runs.ts';
@@ -336,7 +340,7 @@ export class Reconciler {
       if (work.length) {
         addEvent(ctx.db, { boardId: run.boardId, taskId: run.taskId, runId: run.id, type: 'background_wait', payload: { message: work.map(backgroundLabel).join(', ') } });
       }
-      emitTask(ctx, run.taskId);
+      emitTask(ctx, run.taskId, work.length ? 'activity' : undefined);
     }
     return work.length > 0;
   }
@@ -377,6 +381,9 @@ export class Reconciler {
     const issue = problem ?? (run.agentRun?.mismatch || run.agentRun?.interleaved
       ? run.agentRun.reason ?? 'Check the agent and turn in T3 before continuing.' : undefined);
     if (run.threadRole === 'review') return this.finalizeReview(run, thread, bad, { texts, applied, issue });
+    if (run.threadRole === 'findings') {
+      return finalizeFindingAnalysis(this.ctx, run, texts, issue ?? (bad ? 'Analysis ended ' + thread.status : undefined));
+    }
     if (run.threadRole === 'ideas') {
       return finalizeIdeas(this.ctx, run, {
         texts,
@@ -431,6 +438,11 @@ export class Reconciler {
     const { ctx } = this;
     const update = ctx.db.select({ updates: runs.instructionUpdates }).from(runs).where(eq(runs.id, run.id)).get()?.updates?.at(-1);
     if (!update) return;
+    // A newly attached finding requires its own check, even when the agent saw a live edit.
+    if (update.target === 'task' && run.kind !== 'validate' && run.taskId) {
+      const task = ctx.db.select().from(tasks).where(eq(tasks.id, run.taskId)).get();
+      if (task && needsValidation(ctx.db, task)) return this.replaceUnconfirmedRun(run, thread, update);
+    }
     if (update.target === run.threadRole && update.id === applied) {
       addEvent(ctx.db, {
         boardId: run.boardId, taskId: run.taskId, runId: run.id, type: 'instructions_confirmed',
@@ -479,11 +491,12 @@ export class Reconciler {
         : { lastT3RunId: executor.latestRunId, attention: null },
       also: (tx, current) => {
         finishRun(tx, run.id, { status: 'completed' });
+        const validate = !spec && needsValidation(tx, current);
         nextId = insertRun(tx, spec ?? {
-          boardId: task.boardId, taskId: task.id, kind: 'changes', threadRole: 'task',
+          boardId: task.boardId, taskId: task.id, kind: validate ? 'validate' : 'changes', threadRole: 'task',
           threadId: executor.threadId, threadLink: current.threadLink,
           baselineRunId: executor.latestRunId, startItemCount: executor.itemCount,
-          promptText: ctx.prompts.render('changes', {
+          promptText: validate ? validationPrompt(ctx, board, current) : ctx.prompts.render('changes', {
             num: current.number, branch: current.branch, designDir: nextDesignDir(ctx, current.id),
             feedback: 'Apply the updated task and acceptance criteria above. Recheck any earlier work against them before finishing.',
           }),
@@ -523,6 +536,7 @@ export class Reconciler {
       return;
     }
 
+    if (run.kind === 'validate') return this.finalizeValidation(task, board, run, thread, texts, applied);
     const parsed = parseImplementResult(texts);
     const revised = this.revisedRun(run, thread, parsed.ok ? applied : undefined);
     if (revised) return revised;
@@ -585,6 +599,52 @@ export class Reconciler {
     if (!r.ok) return finishRun(ctx.db, run.id, finishSet);
     if (r.to === 'ai_review' && reviewRunId) await launchRun(ctx, reviewRunId);
     if (r.to === 'human_review') await this.afterHumanReview(r.task, run.id, 'AI review skipped');
+  }
+
+  /** A separate first turn keeps the ordinary done/blocked contract from accidentally
+   * turning a missing check or an obsolete issue into a mergeable implementation. */
+  private async finalizeValidation(task: TaskRow, board: BoardRow, run: RunRow, thread: ThreadDetail, texts: string[], applied?: string) {
+    const { ctx } = this;
+    const parsed = parseRelevanceResult(texts);
+    const worktreePath = thread.worktreePath ?? task.worktreePath;
+    const issue = parsed.ok ? await validationWorktreeIssue(ctx, board, worktreePath, !!run.launch?.worktree) : null;
+    const revised = this.revisedRun(run, thread, parsed.ok ? applied : undefined);
+    if (revised) return revised;
+    const report = checkRelevance(originIds(ctx.db, task.id), run.id, parsed.ok ? parsed.value : undefined);
+    if (issue) {
+      report.outcome = 'relevance_unclear';
+      report.summary = issue + '\n' + report.summary;
+    }
+    const patch = {
+      findingCheck: report, worktreePath, branch: thread.branch ?? task.branch,
+      lastT3RunId: thread.latestRunId, lastSummary: report.summary, lastMessage: texts.at(-1) ?? null,
+      lastResult: null, resultMissing: !parsed.ok, attention: null,
+    };
+    const review = report.outcome === 'already_resolved' && board.aiReview && !task.skipAiReview
+      ? reviewRunFor(ctx, board, { ...task, ...patch }) : null;
+    const next = review ? 'ai_review' : report.outcome === 'implement' ? 'implementing' : report.outcome;
+    const finish = (tx: DbOrTx) => finishRun(tx, run.id, {
+      status: 'completed', resultRaw: parsed.raw, resultJson: report, error: parsed.ok ? null : parsed.errors.join('; '),
+    });
+    let nextId: string | undefined;
+    const r = transition(ctx, task.id, { type: 'validation.complete', next }, {
+      actor: 'reconciler', runId: run.id, payload: { outcome: report.outcome, summary: report.summary },
+      patch: review ? { ...patch, reviewRound: review.round! } : patch,
+      also: (tx, current) => {
+        finish(tx);
+        if (review) nextId = insertRun(tx, review).id;
+        else if (next === 'implementing') {
+          nextId = insertRun(tx, {
+            boardId: board.id, taskId: current.id, kind: 'implement', threadRole: 'task',
+            threadId: thread.threadId, threadLink: current.threadLink, baselineRunId: thread.latestRunId,
+            startItemCount: thread.itemCount, promptText: implementPrompt(ctx, board, current, current.branch ?? ''),
+          }).id;
+        }
+      },
+    });
+    if (!r.ok) return finish(ctx.db);
+    if (nextId) await launchRun(ctx, nextId);
+    else await this.afterHumanReview(r.task, run.id, next === 'already_resolved' ? 'Already resolved' : 'Check relevance');
   }
 
   /**
@@ -666,14 +726,47 @@ export class Reconciler {
     const review = parsed.value;
     const round = run.round ?? task.reviewRound;
     const limit = SEVERITY_RANK[board.reviewStrictness];
-    const blocking = review.findings.filter((f) => SEVERITY_RANK[f.severity] <= limit);
+    const score = review.humanReview?.score ?? null;
+    const below = board.autoApproveBelow;
+    const lowScore = below != null && score != null && score < below;
+    const resolution = task.findingCheck && task.findingCheck.outcome !== 'implement' ? task.findingCheck : null;
+    // Gather remote evidence first. A transfer, restoration or task edit can arrive at
+    // any await. Decide which findings are actionable only after the final lookup.
+    const hasBlockers = review.findings.some((f) => SEVERITY_RANK[f.severity] <= limit);
+    const diff = lowScore && !resolution && !hasBlockers ? await refreshDiffStat(ctx, task.id) : null;
+    const target = run.agentRun?.reviewTarget ?? (run.instructionUpdates?.length && task.threadId
+      ? { threadId: task.threadId, runId: task.lastT3RunId } : undefined);
+    let checked: ThreadDetail | undefined;
+    if (target) {
+      checked = await reviewedExecutor(ctx, task, target);
+      if (!checked) {
+        const reason = 'Could not confirm the reviewed executor turn. Check for new work in T3 and re-run AI review when idle.';
+        recordAgentRun(ctx, run, { interleaved: true, reason });
+        return failReview('failed', reason, parsed.raw);
+      }
+    }
+    const canFix = hasBlockers && !resolution && task.fixRound < board.maxFixRounds && !!task.threadId;
+    if (canFix && !checked) {
+      try {
+        checked = (await ctx.t3.show(task.threadId!, { messages: 1 })).thread;
+      } catch (err) {
+        log.warn({ taskId: task.id, err: errorMessage(err) }, 'task thread unreadable; not sending fix round');
+      }
+    }
+    const revised = this.revisedRun(run, thread, applied);
+    if (revised) return revised;
+    const { active, repeats, deferredBlockers } = partitionReview(ctx.db, task, review.findings, limit);
+    const blocking = active.filter((f) => SEVERITY_RANK[f.severity] <= limit);
     const storeFindings = (tx: DbOrTx) => {
       finishRun(tx, run.id, { status: 'completed', resultRaw: parsed.raw, resultJson: review });
       tx.update(reviewFindings)
         .set({ status: 'addressed' })
         .where(and(eq(reviewFindings.taskId, task.id), eq(reviewFindings.status, 'open')))
         .run();
-      for (const f of review.findings) {
+      for (const findingId of repeats) {
+        addEvent(tx, { boardId: task.boardId, taskId: task.id, runId: run.id, type: 'finding_repeated', payload: { findingId, round } });
+      }
+      for (const f of active) {
         tx.insert(reviewFindings)
           .values({
             id: newId(),
@@ -691,60 +784,47 @@ export class Reconciler {
           .run();
       }
     };
-    const score = review.humanReview?.score ?? null;
     const scorePatch = { reviewScore: score, reviewScoreReason: review.humanReview?.reason.trim() || null };
-    const payload = { verdict: review.verdict, findings: review.findings.length, blocking: blocking.length, round, summary: review.summary, score };
+    const payload = { verdict: review.verdict, findings: active.length, blocking: blocking.length, round, summary: review.summary, score,
+      ...(repeats.length && { repeats: repeats.length }), ...(deferredBlockers.length && { deferredBlockers: deferredBlockers.length }) };
 
-    const below = board.autoApproveBelow;
-    const autoCandidate = blocking.length === 0 && below != null && score != null && score < below;
-    // Read the diff before the final T3 check. Do not yield between accepting a verified pass
-    // and applying the board's existing approval policy.
-    let checked: ThreadDetail | undefined;
-    if (autoCandidate) await refreshDiffStat(ctx, task.id);
-    const target = run.agentRun?.reviewTarget ?? (run.instructionUpdates?.length && task.threadId
-      ? { threadId: task.threadId, runId: task.lastT3RunId } : undefined);
-    if (target) {
-      checked = await reviewedExecutor(ctx, task, target);
-      if (!checked) {
-        const reason = 'Could not confirm the reviewed executor turn. Check for new work in T3 and re-run AI review when idle.';
-        recordAgentRun(ctx, run, { interleaved: true, reason });
-        return failReview('failed', reason, parsed.raw);
-      }
+    if (resolution) {
+      const confirmed = resolution.outcome === 'already_resolved' && review.resolution?.confirmed === true &&
+        review.verdict === 'pass' && active.length === 0 && deferredBlockers.length === 0;
+      const r = transition(ctx, task.id, { type: 'review.resolution', confirmed }, {
+        runId: run.id, actor: 'reconciler', payload, also: storeFindings,
+        patch: { reviewScore: null, reviewScoreReason: null, findingCheck: {
+          ...resolution, review: { confirmed, evidence: review.resolution?.evidence || review.summary || 'No independent confirmation provided.' },
+        } },
+      });
+      if (!r.ok) return storeFindings(ctx.db);
+      return this.afterHumanReview(r.task, run.id, confirmed ? 'Verified as already resolved' : 'Relevance needs your attention');
     }
-
+    if (!blocking.length && deferredBlockers.length) {
+      const r = transition(ctx, task.id, { type: 'review.deferred' }, {
+        runId: run.id, actor: 'reconciler', payload, patch: scorePatch, also: storeFindings,
+      });
+      if (!r.ok) return storeFindings(ctx.db);
+      return this.afterHumanReview(r.task, run.id, 'Blocking findings deferred');
+    }
     if (blocking.length === 0) {
-      const revised = this.revisedRun(run, thread, applied);
-      if (revised) return revised;
       const r = transition(ctx, task.id, { type: 'review.pass' }, { runId: run.id, actor: 'reconciler', payload, patch: scorePatch, also: storeFindings });
       if (!r.ok) return storeFindings(ctx.db);
-      const auto = autoCandidate ? await this.tryAutoApprove(r.task, score, below, run) : 'skipped';
+      const auto = lowScore && (!r.task.findingCheck || diff?.files)
+        ? await this.tryAutoApprove(r.task, score, below, run) : 'skipped';
       if (auto === 'approved') return;
       await this.afterHumanReview(r.task, run.id, auto === 'failed' ? `AI passed ${score}/10, auto-approve failed` : 'AI passed');
       return;
     }
 
-    let baseline: string | null = null;
-    let itemCount: number | null = null;
-    let threadOk = false;
-    if (task.fixRound < board.maxFixRounds && task.threadId) {
-      try {
-        const tt = checked ?? (await ctx.t3.show(task.threadId, { messages: 1 })).thread;
-        baseline = tt.latestRunId;
-        itemCount = tt.itemCount;
-        threadOk = true;
-      } catch (err) {
-        log.warn({ taskId: task.id, err: errorMessage(err) }, 'task thread unreadable; not sending fix round');
-      }
-    }
-
-    const revised = this.revisedRun(run, thread, applied);
-    if (revised) return revised;
-    if (threadOk) {
+    if (canFix && checked) {
+      const baseline = checked.latestRunId;
+      const itemCount = checked.itemCount;
       const fixRound = task.fixRound + 1;
       const message = ctx.prompts.render('fix', {
         num: task.number,
         round: fixRound,
-        findings: review.findings.map((f) => ({ ...f, file: f.file ?? '(general)', line: f.line ?? null, suggestion: f.suggestion ?? null })),
+        findings: active.map((f) => ({ ...f, file: f.file ?? '(general)', line: f.line ?? null, suggestion: f.suggestion ?? null })),
       });
       let fixRunId = '';
       const r = transition(ctx, task.id, { type: 'review.changes', roundsLeft: true }, {
@@ -920,7 +1000,7 @@ export class Reconciler {
     } catch (err) {
       log.warn({ taskId: task.id, score, below, err: errorMessage(err) }, 'auto-approve failed');
       addEvent(ctx.db, { boardId: task.boardId, taskId: task.id, runId, type: 'auto_approve_failed', payload: { message: errorMessage(err), score, below } });
-      emitTask(ctx, task.id);
+      emitTask(ctx, task.id, 'detail');
       return 'failed';
     }
   }
@@ -956,7 +1036,10 @@ export class Reconciler {
       emitTask(ctx, task.id);
     }
     if (task.stage === 'human_review' && prStateOf(s) === 'merged') {
-      transition(ctx, task.id, { type: 'pr.merged' }, { actor: 'reconciler', payload: { prUrl: pr } });
+      const current = ctx.db.select().from(tasks).where(eq(tasks.id, task.id)).get();
+      if (current && current.threadId === task.threadId && !needsValidation(ctx.db, current)) {
+        transition(ctx, task.id, { type: 'pr.merged' }, { actor: 'reconciler', payload: { prUrl: pr } });
+      }
     }
   }
 }
@@ -1025,15 +1108,17 @@ function runTexts(run: RunRow, messages: ThreadMessage[]): RunTexts {
 }
 
 /** Recomputes the cached `+added −removed · files` for a task's branch (best effort). */
-export async function refreshDiffStat(ctx: EngineContext, taskId: string): Promise<void> {
+export async function refreshDiffStat(ctx: EngineContext, taskId: string) {
   const task = ctx.db.select().from(tasks).where(eq(tasks.id, taskId)).get();
   if (!task?.worktreePath) return;
   const board = ctx.db.select().from(boards).where(eq(boards.id, task.boardId)).get();
   if (!board) return;
   try {
     const files = await git.diffFiles(task.worktreePath, board.baseBranch);
-    ctx.db.update(tasks).set({ diffStat: git.summarize(files) }).where(eq(tasks.id, taskId)).run();
+    const diffStat = git.summarize(files);
+    ctx.db.update(tasks).set({ diffStat }).where(eq(tasks.id, taskId)).run();
     emitTask(ctx, taskId);
+    return diffStat;
   } catch (err) {
     log.debug({ taskId, err: errorMessage(err) }, 'diff stat failed');
   }

@@ -89,6 +89,8 @@ export const RUN_KIND_LABELS: Record<RunKind, string> = {
   spec: 'Drafting the spec',
   plan: 'Planning',
   implement: 'Implementing',
+  validate: 'Checking relevance',
+  findings: 'Preparing a finding draft',
   fix: 'Fix round',
   changes: 'Applying changes',
   resume: 'Resuming',

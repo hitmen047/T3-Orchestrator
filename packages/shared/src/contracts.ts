@@ -1,6 +1,7 @@
 // zod contracts: agent result blocks (spec §9) and REST request bodies (spec §11.3).
 import { z } from 'zod';
 import { AgentSettings, BoardAgentSettings } from './agentSettings.ts';
+import { ContextLinks, FindingsAssistantSettings, ResolutionReview } from './findings.ts';
 import {
   ACCEPT_INTO,
   ALL_IDEA_CATEGORIES,
@@ -127,6 +128,8 @@ export const ImplementResult = z.object({
 export type ImplementResult = z.infer<typeof ImplementResult>;
 
 export const ReviewFinding = z.object({
+  /** A reference to an unchanged issue deliberately set aside in a previous round. */
+  repeatOf: z.string().nullish(),
   severity: z.enum(SEVERITIES),
   file: z.string().nullish(),
   line: z.number().int().nullish(),
@@ -147,6 +150,7 @@ export const HumanReviewScore = z.object({
 export type HumanReviewScore = z.infer<typeof HumanReviewScore>;
 
 export const ReviewResult = z.object({
+  resolution: ResolutionReview.nullish(),
   verdict: z.enum(['pass', 'changes_requested']),
   summary: z.string(),
   findings: z.array(ReviewFinding).default([]),
@@ -219,6 +223,7 @@ export function formatZodIssues(error: z.ZodError): string[] {
 // ---------------------------------------------------------------------------
 
 export const BoardSettings = z.object({
+  findingsAssistant: FindingsAssistantSettings.nullish(),
   agentSettings: BoardAgentSettings.nullish(),
   autoRun: z.boolean(),
   maxParallel: z.number().int().min(1).max(20),
@@ -239,6 +244,7 @@ export const BoardSettings = z.object({
 export type BoardSettings = z.infer<typeof BoardSettings>;
 
 export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
+  findingsAssistant: null,
   autoRun: false,
   maxParallel: 3,
   acceptInto: 'ready',
@@ -399,6 +405,7 @@ export const MAX_INSTRUCTIONS_LENGTH = 16_000;
 const instructions = z.string().trim().max(MAX_INSTRUCTIONS_LENGTH);
 
 export const CreateTaskBody = z.object({
+  contextLinks: ContextLinks.optional(),
   agentSettings: AgentSettings.nullish(),
   title: z.string().trim().min(1).max(120),
   description: z.string().default(''),
@@ -419,6 +426,7 @@ export type CreateTaskBody = z.infer<typeof CreateTaskBody>;
 
 export const PatchTaskBody = z
   .object({
+    contextLinks: ContextLinks,
     agentSettings: AgentSettings.nullable(),
     title: z.string().trim().min(1).max(120),
     description: z.string(),

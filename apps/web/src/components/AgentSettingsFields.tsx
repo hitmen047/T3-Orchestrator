@@ -14,7 +14,7 @@ import {
   type ResolvedAgent,
   type SettingSource,
   type T3ModelCatalogView,
-  type TaskDetailView,
+  type TaskDrawerView,
   type TaskView,
 } from '@t3-orchestra/shared';
 import { ChevronDown, Copy, RefreshCw } from 'lucide-react';
@@ -32,7 +32,7 @@ import { Select, type SelectOption } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
 type Task = Pick<TaskView, 'agentSettings' | 'complexity' | 'providerOverride' | 'modelOverride' | 'skipAiReview'>
-  & Partial<Pick<TaskDetailView, 'threadId' | 'runs' | 'stage' | 'pendingAgentReset'>>;
+  & Partial<Pick<TaskDrawerView, 'threadId' | 'runs' | 'stage' | 'pendingAgentReset'>>;
 type Edit = (patch: AgentSettings) => void;
 
 const INHERIT = '$inherit';
@@ -122,6 +122,29 @@ function RoleFields({ agent, raw, catalog, task, configure, strict, disabled, on
   const provider = `${prefix}Provider` as const;
   const model = `${prefix}Model` as const;
   const effort = `${prefix}Effort` as const;
+  const keys = { provider, model, effort };
+  return (
+    <AgentModelFields agent={agent} catalog={catalog} task={task} configure={configure} strict={strict} disabled={disabled}
+      values={{ provider: raw[provider], model: raw[model], effort: raw[effort] }}
+      onChange={(key, value) => onChange({ [keys[key]]: value })} />
+  );
+}
+
+type SelectionKey = 'provider' | 'model' | 'effort';
+
+/** Shared account, model and effort picker. The findings assistant has its own selection
+ * and no parent role from which to inherit an override. */
+export function AgentModelFields({ agent, values, catalog, task = false, configure = false, strict = false, disabled, onChange }: {
+  agent: ResolvedAgent;
+  values: Partial<Record<SelectionKey, string | null>>;
+  catalog?: T3ModelCatalogView;
+  task?: boolean;
+  configure?: boolean | 'either';
+  strict?: boolean;
+  disabled?: boolean;
+  onChange: (field: SelectionKey, value: string | null) => void;
+}) {
+  const independent = agent.role === 'findings';
   const inherited = task ? 'Board default' : 'Shared default';
   // Even when effort is stale the user needs the current account/model to repair it.
   const pair = strict ? agent : checkAgent({ ...agent, legacy: false, effort: null }, catalog, 'instruction');
@@ -133,20 +156,20 @@ function RoleFields({ agent, raw, catalog, task, configure, strict, disabled, on
     (configure !== true && catalog?.capabilities?.startOptions);
   const choices = available && account?.status === 'ready' && !entry?.unavailable ? entry?.effort?.values : undefined;
   const noProvider = 'Project default';
-  const title = agent.role === 'task' ? 'Executor' : 'Reviewer';
+  const title = independent ? 'AI findings assistant model' : agent.role === 'task' ? 'Executor' : 'Reviewer';
   const unknownLabel = !strict && agent.legacy ? 'saved' : !catalog ? 'unverified' : 'unavailable';
-  const selectModel = (v: string | null) => onChange({ [model]: v });
+  const selectModel = (v: string | null) => onChange('model', v);
   return (
     <div role="group" aria-label={title} className="grid min-w-0 gap-2 @min-[28rem]:grid-cols-3">
       <Choice
         label="Provider / account"
-        value={raw[provider]}
+        value={values.provider}
         unknownLabel={unknownLabel}
-        onChange={(v) => onChange({ [provider]: v })}
+        onChange={(v) => onChange('provider', v)}
         disabled={disabled}
-        inherited={inherited}
+        inherited={independent ? noProvider : inherited}
         options={[
-          { value: PROVIDER_DEFAULT, label: noProvider, disabled: strict },
+          ...(independent ? [] : [{ value: PROVIDER_DEFAULT, label: noProvider, disabled: strict }]),
           ...(catalog?.providers ?? []).map((p) => ({
             value: p.id,
             label: providerLabel(p),
@@ -158,14 +181,14 @@ function RoleFields({ agent, raw, catalog, task, configure, strict, disabled, on
       />
       <Choice
         label="Model"
-        value={raw[model]}
+        value={values.model}
         unknownLabel={unknownLabel}
         onChange={selectModel}
         onOpenChange={(open) => { if (open) list.expand(); }}
-        disabled={disabled || (!account && !raw[model] && !agent.model)}
-        inherited={inherited}
+        disabled={disabled || (!account && !values.model && !agent.model)}
+        inherited={independent ? (values.provider ? providerDefault.label : noProvider) : inherited}
         options={[
-          { ...providerDefault, disabled: strict },
+          ...(independent ? [] : [{ ...providerDefault, disabled: strict }]),
           ...list.models.filter((m) => !m.hidden || m.slug === pair.model).map((m) => ({
             value: m.slug,
             label: m.unavailable ? `${m.name} · unavailable` : m.name,
@@ -177,10 +200,10 @@ function RoleFields({ agent, raw, catalog, task, configure, strict, disabled, on
       />
       <Choice
         label="Reasoning effort"
-        value={raw[effort]}
+        value={values.effort}
         unknownLabel={unknownLabel}
-        onChange={(v) => onChange({ [effort]: v })}
-        disabled={disabled || (!choices?.length && !raw[effort] && !agent.effort)}
+        onChange={(v) => onChange('effort', v)}
+        disabled={disabled || (!choices?.length && !values.effort && !agent.effort)}
         inherited={task ? inherited : providerDefault.label}
         options={[
           ...(task ? [providerDefault] : []),

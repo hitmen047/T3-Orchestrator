@@ -1,4 +1,4 @@
-import type { BoardView, TaskAction, TaskView } from '@t3-orchestra/shared';
+import type { TaskBoardView, TaskAction, TaskView } from '@t3-orchestra/shared';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { usePatchTask } from '@/api/tasks';
-import { useOptionalBoardContext } from '@/components/board/BoardContext';
+import { useOptionalBoardControls } from '@/components/board/BoardContext';
 import { currentThreadLink } from '@/components/tasks/TaskCard';
 import { useActionPending, type useTaskActions } from '@/components/tasks/useTaskActions';
 import { Button, type ButtonProps } from '@/components/ui/button';
@@ -36,7 +36,7 @@ type Run = ReturnType<typeof useTaskActions>['run'];
 
 interface Props {
   task: TaskView;
-  board: BoardView;
+  board: TaskBoardView;
   run: Run;
   /** Called after "Edit & retry" moves a failed task back to the Backlog. */
   onEdit?: () => void;
@@ -61,13 +61,13 @@ function ActionButton({
   );
 }
 
-function approveLabel(board: BoardView): string {
+function approveLabel(board: TaskBoardView): string {
   if (board.mergeStrategy === 'manual') return 'Approve';
   return 'Approve & merge';
 }
 
 export function StageActions({ task, board, run, onEdit, expanded = false }: Props) {
-  const boardCtx = useOptionalBoardContext();
+  const boardCtx = useOptionalBoardControls();
   const patchTask = usePatchTask();
   const lane = laneFor(task);
   const link = currentThreadLink(task);
@@ -136,7 +136,19 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
         overflow.push({ label: 'Mark done', icon: <Check />, onSelect: () => void run(task, 'mark-done', {}, { ...opts, confirm: true }) }, discard);
         break;
       }
-      if (board.mergeStrategy === 'pr') {
+      const needsCheck = task.originNumbers.length > 0 && task.findingCheck?.outcome !== 'implement';
+      if (needsCheck) {
+        primary.push(
+          <ActionButton key="validate" task={task} action="request-changes" icon={<RefreshCw />}
+            onClick={() => void run(task, 'request-changes', { text: 'Check all deferred findings again against the current base.' })}>
+            {task.findingCheck ? 'Check again' : 'Check relevance'}
+          </ActionButton>,
+        );
+        if (task.findingCheck) overflow.push({
+          label: 'Check on latest base', icon: <RotateCcw />,
+          onSelect: () => void run(task, 'recheck-on-base', {}, { confirm: true }),
+        });
+      } else if (board.mergeStrategy === 'pr') {
         if (task.stageReason !== 'pr_opened' && !task.prUrl) {
           primary.push(
             <ActionButton key="pr" task={task} action="open-pr" icon={<GitPullRequest />} onClick={() => void run(task, 'open-pr', {}, opts)}>
@@ -157,7 +169,7 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
           </ActionButton>,
         );
       }
-      if (task.stageReason === 'merge_conflict') {
+      if (!needsCheck && task.stageReason === 'merge_conflict') {
         primary.push(
           <ActionButton
             key="update"
@@ -183,7 +195,7 @@ export function StageActions({ task, board, run, onEdit, expanded = false }: Pro
           Mark done
         </ActionButton>,
       );
-      if (!board.aiReview || task.skipAiReview) {
+      if (!board.aiReview || task.skipAiReview || (needsCheck && task.findingCheck?.outcome !== 'already_resolved')) {
         overflow.push(discard);
         break;
       }

@@ -17,6 +17,7 @@ import {
   DismissSecurityFindingBody,
   EditSpecBody,
   FixRunBody,
+  FindingDecision,
   GenerateIdeasBody,
   InsightMessageBody,
   MarkFindingFixedBody,
@@ -54,6 +55,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { z } from 'zod';
 import { events } from '../db/schema.ts';
 import { boardStats } from '../db/stats.ts';
+import { taskLinkViews } from '../db/taskLinks.ts';
 import {
   boardTaskViews,
   boardView,
@@ -68,10 +70,16 @@ import {
   milestoneView,
   planDetailView,
   planView,
+  findingHistoryPage,
+  taskActivityView,
+  taskRunText,
   taskDetailView,
+  taskDrawerData,
   taskView,
 } from '../db/views.ts';
 import { runAction } from '../engine/actions.ts';
+import { deferFinding } from '../engine/findings.ts';
+import { findingDraft } from '../engine/findingAssistant.ts';
 import { validateBoardEdit, validateTaskEdit } from '../engine/agentEdits.ts';
 import { addProjectToT3, archiveBoard, createBoard, exportBoard, listBoards, patchBoard, validateProject } from '../engine/boards.ts';
 import { AppError, getTaskOrThrow, viewCtx } from '../engine/context.ts';
@@ -579,10 +587,32 @@ export function createApp(o: AppOptions): Hono {
     const row = createTask(ctx, b.id, input);
     return c.json(taskView(ctx.db, row.id, vc()), 201);
   });
+  app.get('/api/tasks/:id/runs/:runId/text', (c) => {
+    const text = taskRunText(ctx.db, c.req.param('id'), c.req.param('runId'));
+    if (!text) throw new AppError('NOT_FOUND', 'Run not found on this task.', 404);
+    return c.json(text);
+  });
   app.get('/api/tasks/:id', (c) => {
+    const id = c.req.param('id');
+    const view = c.req.query('view');
+    if (view === 'activity' || view === 'links' || view === 'finding-history') {
+      getTaskOrThrow(ctx, id);
+      if (view === 'links') return c.json(taskLinkViews(ctx.db, id));
+      if (view === 'activity') return c.json(taskActivityView(ctx.db, id));
+      const page = Number(c.req.query('page') ?? 0);
+      if (!Number.isSafeInteger(page) || page < 0) throw new AppError('VALIDATION', 'Expected a non-negative page number.');
+      return c.json(findingHistoryPage(ctx.db, id, page));
+    }
+    if (view === 'drawer') {
+      const base = taskView(ctx.db, id, vc());
+      if (!base) throw new AppError('NOT_FOUND', 'task not found', 404);
+      return c.json(taskDrawerData(ctx.db, base,
+        (t) => listScreenshots(ctx.config.dataDir, t),
+        (t) => designRoundViews(ctx.db, ctx.config.dataDir, t)));
+    }
     const v = taskDetailView(
       ctx.db,
-      c.req.param('id'),
+      id,
       vc(),
       (t) => listScreenshots(ctx.config.dataDir, t),
       (t) => designRoundViews(ctx.db, ctx.config.dataDir, t),
@@ -631,7 +661,26 @@ export function createApp(o: AppOptions): Hono {
     const row = createFollowUp(ctx, c.req.param('id'), text);
     return c.json(taskView(ctx.db, row.id, vc()), 201);
   });
-  app.get('/api/tasks/:id/diff', async (c) => c.json(await engine.diff(c.req.param('id'), c.req.query('view') === 'full')));
+  app.get('/api/tasks/:id/findings/:findingId/draft', (c) =>
+    c.json(findingDraft(ctx, c.req.param('id'), c.req.param('findingId'))));
+  app.post('/api/tasks/:id/findings/:findingId/analyze', (c) =>
+    c.json(findingDraft(ctx, c.req.param('id'), c.req.param('findingId'), true), 202));
+  app.post('/api/tasks/:id/findings/:findingId/defer', async (c) => {
+    const input = await body(c, FindingDecision);
+    const sourceId = c.req.param('id');
+    const row = deferFinding(ctx, sourceId, c.req.param('findingId'), input);
+    return c.json({ source: taskView(ctx.db, sourceId, vc()), target: taskView(ctx.db, row.id, vc()) },
+      input.action === 'create' ? 201 : 200);
+  });
+  app.get('/api/tasks/:id/diff', async (c) => {
+    const id = c.req.param('id');
+    const { view, head, baseSha, path } = c.req.query();
+    if (view === 'patch') {
+      if (!head || !baseSha || path === '') throw new AppError('VALIDATION', 'Expected head, baseSha and an optional file path.');
+      return c.json(await engine.diffPatch(id, { head, baseSha, path }));
+    }
+    return c.json(await engine.diff(id, view === 'full'));
+  });
   app.get('/api/tasks/:id/events', (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0;
     const rows = ctx.db
@@ -681,10 +730,10 @@ export function createApp(o: AppOptions): Hono {
   // ---- stream ----------------------------------------------------------------
   app.get('/api/stream', (c) =>
     streamSSE(c, async (stream) => {
-      const queue: Array<{ event: string; data: string }> = [];
+      const queue: Array<{ event: string; data: string; id?: string }> = [];
       let wake: (() => void) | null = null;
       const unsubscribe = ctx.bus.subscribe((m) => {
-        queue.push({ event: m.event, data: JSON.stringify(m.data) });
+        queue.push({ event: m.event, data: JSON.stringify(m.data), id: ctx.bus.cursor });
         wake?.();
       });
       const heartbeat = setInterval(() => {
@@ -696,7 +745,7 @@ export function createApp(o: AppOptions): Hono {
         unsubscribe();
         wake?.();
       });
-      await stream.writeSSE({ event: 'health', data: JSON.stringify(ctx.health.get()) });
+      await stream.writeSSE({ event: 'health', data: JSON.stringify(ctx.health.get()), id: ctx.bus.cursor });
       while (!stream.aborted) {
         while (queue.length) {
           const m = queue.shift()!;

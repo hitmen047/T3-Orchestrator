@@ -8,6 +8,7 @@ import { api } from '@/api/client';
 import { agentPatch } from '@/components/AgentSettingsFields';
 import { BoardSettingsFields, boardSettingsOf, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
+import { invalidFindingsAssistant, sameFindingsAssistant } from '@/components/FindingsAssistantFields';
 import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
@@ -125,6 +126,10 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
       if (k === 'agentSettings') {
         const patch = agentPatch(current.agentSettings, settings.agentSettings ?? {});
         if (Object.keys(patch).length) out.agentSettings = patch;
+      } else if (k === 'findingsAssistant') {
+        if (!sameFindingsAssistant(current.findingsAssistant, settings.findingsAssistant)) {
+          out.findingsAssistant = settings.findingsAssistant;
+        }
       } else if (settings[k] !== current[k]) (out as Record<string, unknown>)[k] = settings[k];
     }
     return out;
@@ -203,6 +208,9 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
           const next = editBoardSettings(s, p);
           // Reverting a field releases it to later SSE updates from another editor.
           if (p.agentSettings) next.agentSettings = agentPatch(board.agentSettings, next.agentSettings ?? {});
+          if (p.findingsAssistant !== undefined && sameFindingsAssistant(board.findingsAssistant, next.findingsAssistant)) {
+            delete next.findingsAssistant;
+          }
           return next;
         })} />
       </fieldset>
@@ -223,7 +231,10 @@ function BoardSettingsForm({ board, onDone, onViewContext }: { board: BoardView;
         <Button variant="ghost" onClick={onDone}>
           Cancel
         </Button>
-        <Button onClick={save} disabled={patch.isPending || !name.trim() || incompleteSubagents(changes.agentSettings)}>
+        <Button
+          onClick={save}
+          disabled={patch.isPending || !name.trim() || incompleteSubagents(changes.agentSettings) || invalidFindingsAssistant(changes.findingsAssistant)}
+        >
           {patch.isPending && <Spinner className="size-3.5 text-primary-foreground" />}
           {dirty ? 'Save changes' : 'Done'}
         </Button>

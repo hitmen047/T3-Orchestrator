@@ -8,6 +8,7 @@ import {
   type BoardView,
   type Category,
   type Complexity,
+  type ContextLink,
   type Priority,
   type TaskView,
 } from '@t3-orchestra/shared';
@@ -20,6 +21,7 @@ import { useCreateTask } from '@/api/tasks';
 import { AgentSettingsFields } from '@/components/AgentSettingsFields';
 import { taskAgentPatch } from '@/components/ClassicExecutorPicker';
 import { DepsPicker } from '@/components/DepsPicker';
+import { ContextPicker } from '@/components/ContextPicker';
 import { Field } from '@/components/fields';
 import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
@@ -57,6 +59,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
   const [criteria, setCriteria] = useState('');
   const [reviewInstructions, setReviewInstructions] = useState('');
   const [deps, setDeps] = useState<string[]>([]);
+  const [contextLinks, setContextLinks] = useState<ContextLink[]>([]);
   const [complexity, setComplexity] = useState<Complexity>('medium');
   const [category, setCategory] = useState<Category>('feature');
   const [priority, setPriority] = useState<Priority>('medium');
@@ -82,6 +85,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
         acceptanceCriteria: splitLines(criteria),
         reviewInstructions: reviewInstructions.trim(),
         dependsOn: deps,
+        contextLinks,
         complexity,
         category,
         priority,
@@ -168,6 +172,7 @@ function NewTaskForm({ board, tasks, onDone }: { board: BoardView; tasks: TaskVi
       <Field label="Depends on" hint="Auto-run starts this task only after these are Done.">
         <DepsPicker options={depOptions} value={deps} onChange={setDeps} />
       </Field>
+      <ContextPicker tasks={tasks} value={contextLinks} onChange={setContextLinks} />
 
       {milestones.length > 0 && (
         <Field label="Milestone">

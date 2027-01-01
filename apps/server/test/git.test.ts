@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execa } from 'execa';
 import { eq } from 'drizzle-orm';
 import * as git from '../src/git/git.ts';
+import type { DiffView } from '@t3-orchestra/shared';
+import { createApp } from '../src/http/app.ts';
 import { tasks } from '../src/db/schema.ts';
 import { runAction } from '../src/engine/actions.ts';
 import { gitRepo, implDone, reviewPass, setup, type Harness } from './harness.ts';
@@ -59,6 +61,127 @@ describe('git helpers', () => {
   });
 });
 
+describe('on-demand diffs', () => {
+  let h: Harness;
+  afterEach(() => { vi.restoreAllMocks(); h?.cleanup(); });
+
+  it('parses NUL-delimited names without interpreting rename punctuation or embedded whitespace', () => {
+    expect(git.parseNumstat('3\t1\t\0old\nname\0new\tname\0-\t-\timage => test\0')).toEqual([
+      { path: 'new\tname', previousPath: 'old\nname', added: 3, removed: 1, binary: false },
+      { path: 'image => test', added: 0, removed: 0, binary: true },
+    ]);
+  });
+
+  it('bounds oversized patches without hiding files or depending on a previous stats request', async () => {
+    h = await setup();
+    const { id } = h.newTask({ title: 'Generated file' });
+    const wt = path.join(h.tmp, 'huge');
+    await g(h.repo, 'worktree', 'add', '-b', 'generated', wt, 'main');
+    h.db.update(tasks).set({ branch: 'generated', worktreePath: wt }).where(eq(tasks.id, id)).run();
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'keep this change\n');
+    fs.writeFileSync(path.join(wt, 'c.txt'), 'last small file\n');
+    await commitFile(wt, 'b.txt', 'x'.repeat(3_100_000) + '\n');
+    const revisions = await git.diffRevisions(wt, 'main');
+    // A client may hold a cached list across a server restart.
+    const single = await h.engine.diffPatch(id, { ...revisions, path: 'b.txt' });
+    expect(single.truncated).toBe(true);
+    expect(single.patch).toHaveLength(3_000_000);
+    const legacy = await h.engine.diff(id, true);
+    expect(legacy.files).toHaveLength(3);
+    const all = await h.engine.diffPatch(id, revisions);
+    expect(all).toEqual({ patch: legacy.patch, truncated: true });
+    expect(all.patch).toContain('keep this change');
+    expect(all.patch).not.toContain('b.txt');
+    const last = await h.engine.diffPatch(id, { ...revisions, path: 'c.txt' });
+    expect(last.truncated).toBe(false);
+    expect(last.patch).toContain('last small file');
+  });
+
+  it('keeps Git from pairing a move into a directory with a closer sibling match', async () => {
+    h = await setup();
+    const { id } = h.newTask({ title: 'Ambiguous rename' });
+    const wt = path.join(h.tmp, 'wt');
+    const original = Array.from({ length: 10 }, (_, i) => 'line ' + i + '\n').join('');
+    await commitFile(h.repo, 'a', original.replace('line 0', 'line A'));
+    await commitFile(h.repo, 'z', original);
+    await g(h.repo, 'worktree', 'add', '-b', 'moves', wt, 'main');
+    h.db.update(tasks).set({ branch: 'moves', worktreePath: wt }).where(eq(tasks.id, id)).run();
+    fs.unlinkSync(path.join(wt, 'a'));
+    fs.unlinkSync(path.join(wt, 'z'));
+    fs.mkdirSync(path.join(wt, 'a'));
+    fs.writeFileSync(path.join(wt, 'a', 'b'), original.replace('line 9', 'modified'));
+    await commitFile(wt, 'a/c', original);
+    const { baseSha, head, files } = await h.engine.diff(id, false);
+    const selected = files.find((file) => file.path === 'a/b')!;
+    expect(selected.previousPath).toBe('a');
+    const { patch } = await h.engine.diffPatch(id, { baseSha: baseSha!, head: head!, path: selected.path });
+    expect(patch).toContain('rename from ' + selected.previousPath);
+    expect(patch).toContain('rename to a/b');
+    expect(patch).not.toContain('a/c');
+    expect(patch).toContain('+modified');
+  });
+
+  it('lists files first, restricts patches to literal changed paths and rejects stale revisions', async () => {
+    h = await setup();
+    const { id } = h.newTask({ title: 'Inspect diff' });
+    const wt = path.join(h.tmp, 'wt');
+    const listing = vi.spyOn(git, 'diffFiles');
+    await commitFile(h.repo, 'item', 'moved into directory\n');
+    await commitFile(h.repo, 'folder', 'old file\n');
+    await g(h.repo, 'worktree', 'add', '-b', 'feature', wt, 'main');
+    h.db.update(tasks).set({ branch: 'feature', worktreePath: wt }).where(eq(tasks.id, id)).run();
+    fs.renameSync(path.join(wt, 'README.md'), path.join(wt, 'новое имя.md'));
+    fs.unlinkSync(path.join(wt, 'item'));
+    fs.mkdirSync(path.join(wt, 'item'));
+    fs.writeFileSync(path.join(wt, 'item', 'moved.txt'), 'moved into directory\n');
+    fs.writeFileSync(path.join(wt, 'item', 'sibling.txt'), 'unrelated sibling\n');
+    fs.unlinkSync(path.join(wt, 'folder'));
+    fs.mkdirSync(path.join(wt, 'folder'));
+    fs.writeFileSync(path.join(wt, 'folder', 'child.txt'), 'new child\n');
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'unrelated\n');
+    fs.writeFileSync(path.join(wt, 'image.bin'), Buffer.from([1, 0, 2, 3]));
+    await commitFile(wt, '[a].txt', 'literal\n');
+    const app = createApp({ engine: h.engine, port: 4417 });
+    const get = (params: Record<string, string>) =>
+      app.request(`/api/tasks/${id}/diff?${new URLSearchParams(params)}`, { headers: { host: 'localhost:4417' } });
+    const stat = await (await get({ view: 'stat' })).json() as DiffView;
+    expect(stat).not.toHaveProperty('patch');
+    expect(stat.files).toContainEqual(expect.objectContaining({ path: 'новое имя.md', previousPath: 'README.md' }));
+    expect(stat.files).toContainEqual(expect.objectContaining({ path: 'image.bin', binary: true }));
+    expect(stat.files).toHaveLength(8);
+    const revision = { view: 'patch', head: stat.head!, baseSha: stat.baseSha! };
+    const getPatch = async (file: string) => {
+      const response = await get({ ...revision, path: file });
+      expect(response.status).toBe(200);
+      return (await response.json() as { patch: string }).patch;
+    };
+    const literal = await getPatch('[a].txt');
+    expect(literal).toContain('+literal');
+    expect(literal).not.toContain('+unrelated');
+    expect(await getPatch('новое имя.md')).toContain('rename from README.md');
+    expect(await getPatch('image.bin')).toContain('Binary files');
+    const moved = await getPatch('item/moved.txt');
+    expect(moved).toContain('rename from item');
+    expect(moved).not.toContain('sibling.txt');
+    const removed = await getPatch('folder');
+    expect(removed).toContain('-old file');
+    expect(removed).not.toContain('new child');
+    expect(h.task(id).diffStat).toEqual(git.summarize(stat.files));
+    for (const name of ['../README.md', ':(glob)*', 'README.md', '--stat', '*']) {
+      expect((await get({ ...revision, path: name })).status).toBe(404);
+    }
+    expect((await get({ view: 'patch' })).status).toBe(400);
+    expect(listing).toHaveBeenCalledTimes(1);
+    const full = await (await get({ view: 'full' })).json() as DiffView;
+    expect(full.patch).toContain('+unrelated');
+    expect(await (await get(revision)).json()).toEqual({ patch: full.patch, truncated: false });
+    await commitFile(h.repo, 'next.txt', 'advance base');
+    expect((await get(revision)).status).toBe(409);
+    await commitFile(wt, 'a.txt', 'advance head');
+    expect((await get({ ...revision, baseSha: (await git.headSha(h.repo))!, path: 'a.txt' })).status).toBe(409);
+  });
+});
+
 describe('approve with the local merge strategy (spec §13)', () => {
   let h: Harness;
   afterEach(() => h?.cleanup());
@@ -81,7 +204,10 @@ describe('approve with the local merge strategy (spec §13)', () => {
     h = await setup();
     const { id } = await reviewedTask('Add a', 'a.txt', 'a\n');
     expect(h.view(id).diffStat).toEqual({ added: 1, removed: 0, files: 1 });
+    const refreshes: string[] = [];
+    h.ctx.bus.subscribe((m) => { if (m.event === 'task' && m.data.refresh) refreshes.push(m.data.refresh); });
     await runAction(h.ctx, id, 'approve', {});
+    expect(refreshes).toContain('base');
     expect(h.task(id).stage).toBe('done');
     expect((await g(h.repo, 'log', '-1', '--format=%s')).stdout).toBe('#1 Add a (T3 Orchestra)');
     expect(fs.readFileSync(path.join(h.repo, 'a.txt'), 'utf8').trim()).toBe('a'); // autocrlf-safe
@@ -211,7 +337,10 @@ describe("auto-approve: AI review score under the board's limit", () => {
     h = await setup({ board: { autoApproveBelow: 6 } });
     const id = await builtTask('Add c', 'c.txt');
     fs.writeFileSync(path.join(h.repo, 'README.md'), 'local edit\n'); // dirty root checkout
+    const refreshes: string[] = [];
+    h.ctx.bus.subscribe((m) => { if (m.event === 'task' && m.data.refresh) refreshes.push(m.data.refresh); });
     await h.finish(id, reviewPass(2));
+    expect(refreshes).toContain('detail');
     expect(h.task(id)).toMatchObject({ stage: 'human_review', stageReason: 'ai_passed', reviewScore: 2 });
     const failed = h.db.$client.prepare("SELECT payload FROM events WHERE task_id = ? AND type = 'auto_approve_failed'").get(id) as { payload: string };
     expect(JSON.parse(failed.payload)).toMatchObject({ score: 2, below: 6, message: expect.stringContaining('uncommitted') });

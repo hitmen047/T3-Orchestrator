@@ -29,6 +29,7 @@ import { useSettings } from '@/api/settings';
 import type { ProjectValidation } from '@/api/types';
 import { BoardSettingsFields, editBoardSettings } from '@/components/BoardSettingsFields';
 import { Field } from '@/components/fields';
+import { invalidFindingsAssistant } from '@/components/FindingsAssistantFields';
 import { incompleteSubagents } from '@/components/SubagentFields';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -73,6 +74,7 @@ function settingsSummary(s: BoardSettings): string {
     s.autoRun ? 'Auto-run on' : 'Auto-run off',
     `${s.maxParallel} parallel`,
     s.aiReview ? `AI review on (${s.maxFixRounds} fix rounds)` : 'AI review off',
+    ...(s.findingsAssistant?.enabled ? ['Findings assistant on'] : []),
     { local: 'Local merge', pr: 'PR', manual: 'Manual merge' }[s.mergeStrategy],
   ].join(' · ');
 }
@@ -622,7 +624,8 @@ function NewBoardForm({ onDone }: { onDone: () => void }) {
   const branchOk = !needsInit || branchNameOk(initBranch.trim());
   const folderOk = isNew || !v || (!v.setupBlocked && (!v.folderFiles?.more || confirmMany));
   const githubOk = !wantsGithub || (account.data?.ok === true && Boolean(owner) && GITHUB_REPO_NAME_RE.test(repoName));
-  const canCreate = Boolean(name.trim()) && sourceReady && folderOk && branchOk && githubOk && !busy && !incompleteSubagents(settings.agentSettings);
+  const canCreate = Boolean(name.trim()) && sourceReady && folderOk && branchOk && githubOk && !busy
+    && !incompleteSubagents(settings.agentSettings) && !invalidFindingsAssistant(settings.findingsAssistant);
 
   return (
     <form onSubmit={submit} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">

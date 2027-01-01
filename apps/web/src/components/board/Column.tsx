@@ -2,6 +2,7 @@ import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { COLUMN_EMPTY_TEXT, type TaskView } from '@t3-orchestra/shared';
 import { ChevronsLeftRight, ChevronsRightLeft, Plus } from 'lucide-react';
+import { useMemo } from 'react';
 import { SortableTaskCard } from '@/components/tasks/TaskCard';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -28,6 +29,10 @@ const EMPTY_TEXT: Record<BoardLane, string> = { ...COLUMN_EMPTY_TEXT, discarded:
 
 export function Column({ lane, tasks, selectedId, drop, collapsed, onToggleCollapse, onAddTask, checks }: Props) {
   const { setNodeRef } = useDroppable({ id: `lane:${lane}`, data: { type: 'lane', lane } });
+  // dnd-kit broadcasts to every sortable if the ID array changes identity.
+  // Only the order of task UUIDs affects sorting, never live counters.
+  const order = tasks.map((t) => t.id).join(',');
+  const items = useMemo(() => order ? order.split(',') : [], [order]);
   const style = LANE_STYLE[lane];
   const checkedHere = checks ? tasks.filter((t) => checks.ids.has(t.id)).length : 0;
   const allChecked = tasks.length > 0 && checkedHere === tasks.length;
@@ -112,7 +117,7 @@ export function Column({ lane, tasks, selectedId, drop, collapsed, onToggleColla
           drop.kind === 'allowed' && drop.over && 'rounded-b-lg',
         )}
       >
-        <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+        <SortableContext items={items} strategy={verticalListSortingStrategy}>
           {tasks.map((t) => (
             <SortableTaskCard
               key={t.id}

@@ -1,5 +1,6 @@
-import { holdReason, SEVERITIES, type BoardView, type FindingCounts, type TaskView } from '@t3-orchestra/shared';
-import type { ReactNode } from 'react';
+import { holdReason, SEVERITIES, type TaskBoardView, type FindingCounts, type TaskView } from '@t3-orchestra/shared';
+import { use, type ReactNode } from 'react';
+import { ActiveSlotsContext } from '@/components/board/BoardContext';
 import { Tip } from '@/components/ui/tooltip';
 import { ATTENTION_LABELS, laneFor, reasonLabel, RUN_KIND_LABELS } from '@/lib/stage';
 import { formatDuration, relativeTime, toMs, useNow } from '@/lib/time';
@@ -97,21 +98,19 @@ function runActivity(task: TaskView) {
 
 interface Props {
   task: TaskView;
-  board: BoardView;
-  /** Tasks holding a slot (implementing + ai_review). */
-  activeTasks: TaskView[];
+  board: TaskBoardView;
   pauseAll: boolean;
 }
 
 /** The column-specific status line under the pipeline strip (spec §14.2). */
-export function StatusLine({ task, board, activeTasks, pauseAll }: Props) {
+export function StatusLine({ task, board, pauseAll }: Props) {
   const lane = laneFor(task);
 
   switch (lane) {
     case 'backlog':
     case 'ready': {
       // Mirrors the scheduler, so a held-back task doesn't just say "Ready".
-      const hold = holdReason(task, board, activeTasks, pauseAll);
+      const hold = holdReason(task, board, lane === 'ready' ? use(ActiveSlotsContext) : [], pauseAll);
       switch (hold?.kind) {
         case 'blocked':
           return (
@@ -204,6 +203,11 @@ export function StatusLine({ task, board, activeTasks, pauseAll }: Props) {
         case 'ai_unresolved':
           verdict = <span className="text-warning">⚠ {open || 'findings'} unresolved</span>;
           break;
+        case 'already_resolved':
+          verdict = <span className="text-info">Already resolved · verify closure</span>;
+          break;
+        case 'deferred_blockers':
+        case 'relevance_unclear':
         case 'instructions_changed':
           verdict = <span className="text-warning">{reasonLabel(task.stageReason)}</span>;
           break;

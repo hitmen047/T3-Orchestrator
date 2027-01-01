@@ -255,6 +255,8 @@ const TIME_LABELS: Record<RunKind, string> = {
   spec: 'Spec drafting',
   plan: 'Planning',
   implement: 'Implementing',
+  validate: 'Relevance checks',
+  findings: 'Finding drafts',
   review: 'AI review',
   fix: 'Fix rounds',
   changes: 'Your changes',

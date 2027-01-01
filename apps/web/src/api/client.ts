@@ -16,11 +16,14 @@ import type {
   CreateMilestoneBody,
   CreatePlanBody,
   CreateTaskBody,
+  DiffPatchView,
   DiffView,
   DismissSecurityFindingBody,
   DismissSuggestionsBody,
   ErrorCode,
   EventView,
+  FindingDecision,
+  FindingDraftView,
   FixRunBody,
   FixRunResponse,
   GithubAccountView,
@@ -63,7 +66,11 @@ import type {
   T3ProjectView,
   TaskAction,
   TaskActionBody,
-  TaskDetailView,
+  TaskDrawerData,
+  TaskActivityView,
+  TaskRunText,
+  TaskLinkView,
+  FindingView,
   TaskView,
   UpdateContextFileBody,
 } from '@t3-orchestra/shared';
@@ -109,7 +116,7 @@ function isErrorBody(v: unknown): v is { ok: false; error: ApiErrorBody } {
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 /** `body` goes as JSON, a Blob as is (file uploads). */
-async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (method !== 'GET') headers['X-T3Orchestra'] = '1';
   const raw = body instanceof Blob;
@@ -120,9 +127,11 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
     res = await fetch(path, {
       method,
       headers,
+      signal,
       body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     });
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     throw new ApiError('NETWORK', 'Cannot reach the T3 Orchestra server.', 0);
   }
 
@@ -278,7 +287,16 @@ export const api = {
   // Tasks
   boardTasks: (boardId: string) => get<TaskView[]>(`/api/boards/${enc(boardId)}/tasks?discarded=1`),
   createTask: (boardId: string, body: CreateTaskBody) => post<TaskView>(`/api/boards/${enc(boardId)}/tasks`, body),
-  task: (id: string) => get<TaskDetailView>(`/api/tasks/${enc(id)}`),
+  taskDrawer: (id: string, signal?: AbortSignal) =>
+    request<TaskDrawerData>('GET', `/api/tasks/${enc(id)}?view=drawer`, undefined, signal),
+  taskLinks: (id: string, signal?: AbortSignal) =>
+    request<TaskLinkView[]>('GET', `/api/tasks/${enc(id)}?view=links`, undefined, signal),
+  taskActivity: (id: string, signal?: AbortSignal) =>
+    request<TaskActivityView>('GET', `/api/tasks/${enc(id)}?view=activity`, undefined, signal),
+  taskRunText: (taskId: string, runId: string, signal?: AbortSignal) =>
+    request<TaskRunText>('GET', `/api/tasks/${enc(taskId)}/runs/${enc(runId)}/text`, undefined, signal),
+  findingHistory: (id: string, page: number, signal?: AbortSignal) =>
+    request<FindingView[]>('GET', `/api/tasks/${enc(id)}?view=finding-history&page=${page}`, undefined, signal),
   patchTask: (id: string, body: PatchTaskBody) => patch<TaskView>(`/api/tasks/${enc(id)}`, body),
   taskAction: async (id: string, action: TaskAction, body: TaskActionBody = {}): Promise<TaskView> => {
     const res = await post<ActionResponse>(`/api/tasks/${enc(id)}/actions/${enc(action)}`, body);
@@ -286,7 +304,17 @@ export const api = {
     return res.task;
   },
   addFollowUp: (id: string, text: string) => post<TaskView>(`/api/tasks/${enc(id)}/follow-ups`, { text }),
-  taskDiff: (id: string, view: 'stat' | 'full') => get<DiffView>(`/api/tasks/${enc(id)}/diff?view=${view}`),
+  findingDraft: (id: string, findingId: string) => get<FindingDraftView>(`/api/tasks/${enc(id)}/findings/${enc(findingId)}/draft`),
+  analyzeFinding: (id: string, findingId: string) => post<FindingDraftView>(`/api/tasks/${enc(id)}/findings/${enc(findingId)}/analyze`),
+  deferFinding: (id: string, findingId: string, body: FindingDecision) =>
+    post<{ source: TaskView; target: TaskView }>(`/api/tasks/${enc(id)}/findings/${enc(findingId)}/defer`, body),
+  taskDiff: (id: string, signal?: AbortSignal) =>
+    request<DiffView>('GET', `/api/tasks/${enc(id)}/diff?view=stat`, undefined, signal),
+  taskPatch: (id: string, baseSha: string, head: string, path: string | null, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ view: 'patch', baseSha, head });
+    if (path !== null) params.set('path', path);
+    return request<DiffPatchView>('GET', `/api/tasks/${enc(id)}/diff?${params}`, undefined, signal);
+  },
   taskEvents: (id: string, after?: number) =>
     get<EventView[]>(`/api/tasks/${enc(id)}/events${after !== undefined ? `?after=${after}` : ''}`),
 

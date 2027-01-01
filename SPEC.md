@@ -249,6 +249,12 @@ Record the answers in `docs/t3-cli-notes.md` and keep the adapter consistent wit
    - **`changes_requested` with no rounds left:** the task goes to `human_review` with reason `ai_unresolved`. The findings stay attached and the badge shows the count, e.g. "2 major unresolved".
    - **Reviewer run fails:** the task goes to `human_review` with reason `review_failed` and a **Re-run AI review** button.
 
+#### Deferred findings
+
+The [finding workflow](docs/ai-findings.md) adds **Create task** beside **Dismiss**. One transaction creates a Backlog task or links an existing one, saves the source evidence, and moves the finding to Deferred. Manual context links are independent from dependencies. Separate optional analysis can propose a draft and compare earlier tickets. Only a human decision changes the tracker.
+
+The executor checks each deferred issue on the current base before implementation. A complete report can authorize work on confirmed issues. Already-fixed reports go through independent review when enabled and always require a human closure decision. Uncertain reports stay in Human Review. The source reviewer receives outstanding transfers and excludes verified unchanged repeats from automatic fix rounds. Outstanding blocking transfers prevent auto-approval.
+
 #### Corrections during a run
 
 **Edit task** updates the shared brief. **Guide reviewer** holds separate review guidance, including decisions made in T3 Code that the executor already knows about. The card stores both until the user changes or clears them. Each active correction records the latest requirements and a unique ID alongside the run. The original prompt stays in history.
@@ -258,8 +264,8 @@ Orchestra tries to deliver an edit to the matching active turn once. It waits th
 ### 5.7 Human review
 The drawer opens on the **Review** tab:
 - the **result summary** from the implementer (what changed, tests run, follow-ups),
-- **AI findings** by severity, each marked addressed, open or dismissed,
-- a **diff viewer**: file list with `+/-` stats, a unified diff with a side-by-side toggle, and a warning if there are uncommitted changes,
+- **AI findings** by severity with Active and Deferred lists. Addressed or dismissed issues load in pages of ten on expansion or direct navigation.
+- a **diff viewer** with a searchable file list, `+/-` stats and an uncommitted changes warning. Choose one file or all changes to fetch the patch at the displayed revisions. A Web Worker indexes the lines for windowed unified and side-by-side views.
 - a **"behind base by N commits"** indicator.
 
 Actions:
@@ -302,7 +308,7 @@ Actions:
 Draft (proposed) tasks live in `plan_versions` and aren't `tasks` rows until you accept them.
 
 `stageReason` (string, nullable) gives more detail, for example:
-- **human_review:** `ai_passed`, `ai_unresolved`, `instructions_changed`, `review_failed`, `ai_review_skipped`, `merge_conflict`
+- **human_review:** `ai_passed`, `ai_unresolved`, `deferred_blockers`, `already_resolved`, `relevance_unclear`, `instructions_changed`, `review_failed`, `ai_review_skipped`, `merge_conflict`
 - **failed:** `run_failed`, `run_interrupted`, `run_cancelled`, `agent_blocked`, `thread_missing`, `start_failed`
 
 ### 6.2 Columns (derived; one pure function in `packages/shared`)
@@ -340,6 +346,9 @@ All transitions go through `transition(taskId, event)` in one SQLite transaction
 | `run.blocked` | `implementing` | `failed` (`agent_blocked`) | store the agent's explanation |
 | `run.failed` / `interrupted` / `cancelled` | `implementing` | `failed` (`run_*`) | |
 | `review.pass` | `ai_review` | `human_review` (`ai_passed`) | store findings |
+| `validation.complete` | `implementing` | `implementing`, `ai_review` or `human_review` | save evidence and implement only confirmed cases |
+| `review.resolution` | `ai_review` | `human_review` | independently check an already-fixed report |
+| `review.deferred` | `ai_review` | `human_review` (`deferred_blockers`) | manual decision required |
 | `review.changes` & rounds left | `ai_review` | `implementing` | send fix message; `fixRound++` |
 | `review.changes` & no rounds | `ai_review` | `human_review` (`ai_unresolved`) | |
 | `review.failed` | `ai_review` | `human_review` (`review_failed`) | |
@@ -356,6 +365,7 @@ All transitions go through `transition(taskId, event)` in one SQLite transaction
 | `pr.merged` (later) | `human_review` | `done` | |
 | `user.resume` | `failed` | `implementing` | resume message on the same thread |
 | `user.retry_fresh` | `failed` | `implementing` | new thread, worktree and branch |
+| `user.recheck_on_base` | `human_review` | `implementing` | recheck unresolved relevance on a fresh branch |
 | `user.discard` | any but `implementing`, `ai_review` | `discarded` | |
 | `thread.missing` | `implementing`, `ai_review` | `failed` (`thread_missing`) | |
 
@@ -669,6 +679,7 @@ Data directory: `T3ORCHESTRA_HOME`, or by default `%APPDATA%\t3orchestra` (Windo
 
 ```ts
 boards {
+  findingsAssistant json null,
   id            text pk (uuid)
   name          text
   slug          text unique           // used in branch names
@@ -710,6 +721,7 @@ plan_versions {
 }
 
 tasks {
+  findingCheck json null,
   id text pk, boardId fk, number integer, planId null, planKey null,
   title, description, acceptanceCriteria json, category, complexity, priority,
   touches json, position real,          // fractional ordering within a column
@@ -731,8 +743,9 @@ task_deps { taskId fk, dependsOnTaskId fk, primary key(taskId, dependsOnTaskId) 
 
 runs {
   id text pk, boardId fk, taskId null, planId null,
-  kind text   // plan | implement | fix | changes | resume | rebase | followup | pr | review
-  threadId text, threadRole text  // 'task' | 'review' | 'plan'
+  findingId text null,
+  kind text   // plan | validate | implement | fix | changes | resume | rebase | followup | pr | review | findings
+  threadId text, threadRole text  // 'task' | 'review' | 'plan' | 'findings'
   round integer null,             // review/fix round
   baselineRunId text null, t3RunId text null,
   status text  // starting | active | waiting | completed | failed | interrupted | cancelled | lost
@@ -744,7 +757,12 @@ review_findings {
   id, taskId fk, runId fk, round integer,
   severity text, file text null, line integer null,
   title, detail, suggestion null,
-  status text default 'open'   // open | addressed | dismissed
+  status text default 'open'   // open | deferred | addressed | dismissed
+}
+
+task_links {
+  id, boardId fk, sourceTaskId fk, targetTaskId fk, sourceFindingId fk null,
+  kind text, note text, snapshot json, createdAt, retiredAt null
 }
 
 events {             // append-only audit + timeline
@@ -844,12 +862,19 @@ POST   /api/plans/:id/discard
 GET    /api/boards/:id/tasks                   (TaskView[] incl. deps + derived column)
 POST   /api/boards/:id/tasks                   manual task
 GET    /api/tasks/:id                          (detail incl. runs, findings, recent events)
+GET    /api/tasks/:id?view=drawer|activity|links
+GET    /api/tasks/:id?view=finding-history&page=0
+GET    /api/tasks/:id/runs/:runId/text         (prompt, raw result and instruction updates on expansion)
 PATCH  /api/tasks/:id                          title/description/criteria/taskInstructions/reviewInstructions/expectedInstructionsVersion/deps/priority/touches/position/overrides
 POST   /api/tasks/:id/actions/:action          start | move-to-ready | move-to-backlog | resume | retry-fresh |
                                                request-changes {text} | send-message {text} | rerun-review |
                                                approve | update-branch | open-pr | mark-done | discard |
-                                               dismiss-finding {findingId}
-GET    /api/tasks/:id/diff?view=stat|full      { base, head, behindBy, uncommitted, files[], patch? }
+                                               dismiss-finding {findingId} | restore-finding {findingId} | recheck-on-base
+GET    /api/tasks/:id/findings/:findingId/draft
+POST   /api/tasks/:id/findings/:findingId/analyze
+POST   /api/tasks/:id/findings/:findingId/defer
+GET    /api/tasks/:id/diff?view=stat|full      { base, baseSha, head, behindBy, uncommitted, files[], patch? }
+GET    /api/tasks/:id/diff?view=patch          baseSha, head, optional path -> { patch, truncated }
 GET    /api/tasks/:id/events?after=<id>
 
 GET    /api/stream                             SSE (all boards; client filters)
@@ -861,13 +886,13 @@ Actions return `{ ok: true, task }` or `{ ok: false, error: { code, message } }`
 
 `GET /api/stream` sends:
 ```
-event: task      data: TaskView
+event: task      data: TaskView with optional refresh hint (detail or base)
 event: plan      data: PlanView
 event: board     data: BoardView
 event: health    data: { cliFound, serverReachable }
 event: notify    data: { id, type, title, body, taskId?, planId? }
 ```
-It sends a heartbeat every 15s. On reconnect, the client refetches the board with TanStack Query (no event replay in v1).
+It sends a heartbeat every 15s. Each event carries a cursor in its SSE ID. The initial health event reports the current cursor. When a reconnect detects a gap, a server restart or a missing cursor, the client refreshes live queries once. The server does not replay events.
 
 ---
 
@@ -900,9 +925,10 @@ It sends a heartbeat every 15s. On reconnect, the client refetches the board wit
 - **Worktrees:** T3 creates them (`--worktree <base> --branch <branch>`). T3 Orchestra never runs `git worktree add` or `remove`. It reads `worktreePath` and `branch` back from `thread show`.
 - **Branch names:** `t3orchestra/<boardSlug>/<num>-<slugified-title, max 40 chars>`, with `-r2`, `-r3` and so on for fresh retries.
 - **Diff endpoint:**
-  - `git -C <wt> diff --numstat <base>...HEAD` and `git -C <wt> diff <base>...HEAD`
+  - Resolve the base and HEAD to commits, then list changes with `git -C <wt> diff --numstat -z --find-renames <baseSha>...<head>`.
+  - Request a patch for the displayed commits on demand. A file selection must match the list exactly. The server derives literal pathspecs for both sides of a rename and rejects stale revisions with HTTP 409.
   - `git -C <wt> status --porcelain` for uncommitted files
-  - `git -C <root> rev-list --count HEAD..<base>`, run from the task branch's point of view, to compute "behind by"
+  - `git -C <wt> rev-list --count <head>..<baseSha>` counts commits behind the base.
 - **Merge strategies (`board.mergeStrategy`):**
   - **`local`** (default for repos without a remote):
     1. The task worktree must be clean (`DIRTY_WORKTREE` otherwise; offer "Ask agent to commit").
@@ -974,8 +1000,8 @@ Other drops are refused with a tooltip. In particular, cards in Running, Needs I
 - **Header** shows `#num title`, stage, reason, actions, instruction delivery status and the **Edit task** and **Guide reviewer** controls on open tasks.
 - **Tabs:**
   1. **Overview** shows the description, acceptance criteria, task and reviewer instructions, dependencies, touches and overrides. Task text can be updated after starting.
-  2. **Activity:** a timeline of runs (kind, round, thread link, status, duration). Each finished run shows the agent's summary (markdown) and, when expanded, the full last message. `events` rows appear in between ("moved to Ready by scheduler").
-  3. **Review:** the implementer's result, AI findings (filter by severity; dismiss), the diff viewer and the merge or PR actions.
+  2. **Activity** shows brief run summaries and events, newest first. The drawer renders twelve entries at a time and loads a run’s prompt, full last message and instruction updates when expanded.
+  3. **Review** shows the result, AI findings, changes and merge or PR actions. Filter by severity, dismiss an issue or transfer it to a linked task. Expand history or a patch only when needed.
 - **Composer at the bottom** (in human_review or failed): "Message the agent…", with buttons **Send**, **Request changes** and **Resume**.
 - **Needs-input banner:** "The agent is waiting for you in T3." with an **Open in T3** button.
 
@@ -1073,14 +1099,16 @@ t3orchestra/
 
 **Libraries** (latest stable when scaffolding):
 - **Server:** `hono`, `@hono/node-server`, `zod`, `drizzle-orm`, `better-sqlite3`, `drizzle-kit`, `execa`, `pino`, `node-notifier`, `mustache`, `open`
-- **Web:** `react`, `react-dom`, `@tanstack/react-query`, `react-router` (or TanStack Router), `@dnd-kit/core` and `@dnd-kit/sortable`, `tailwindcss`, shadcn/ui (Radix), `lucide-react`, `react-markdown` and `remark-gfm`, `react-diff-view` (or `diff2html`)
-- **Dev:** `vitest`, `@playwright/test` (smoke tests later), `eslint`, `prettier`, `tsx`, `concurrently`
+- **Web:** `react`, `react-dom`, `@tanstack/react-query`, `react-router` (or TanStack Router), `@dnd-kit/core` and `@dnd-kit/sortable`, `tailwindcss`, shadcn/ui (Radix), `lucide-react`, `react-markdown` and `remark-gfm`, a virtualized Git diff with a Web Worker
+- **Dev:** `vitest`, `playwright-core` (headless drawer tests), `eslint`, `prettier`, `tsx`, `concurrently`
 
 **Scripts:**
-- `pnpm dev`: the server on :4417 (tsx watch) plus Vite on :5173, which proxies `/api` to :4417
+- `pnpm dev` runs the API on port 4417 and Vite on port 5173. Vite proxies `/api` to the API. Node watches only `apps/server/src` and `packages/shared/src` and uses `tsx` to load TypeScript.
 - `pnpm build`: build web, then server. In production the server serves `apps/web/dist`.
 - `pnpm start`: run the built server and open the browser
-- `pnpm test`: vitest across the workspace
+- `pnpm test` runs Vitest across the workspace
+- `pnpm test:dev` checks the first HTTP and SSE requests through Vite with a temporary database, isolated ports and the fake T3 client
+- `pnpm test:performance` builds the web app and checks the large task drawer in headless Chromium
 - `T3ORCHESTRA_FAKE_T3=1 pnpm dev`: use `FakeT3Client` (no real agents) for UI work
 
 ---

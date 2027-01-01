@@ -1,14 +1,16 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { COLUMN_ORDER, isActiveStage, type MilestoneView, type TaskView } from '@t3-orchestra/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useBoard, useBoards } from '@/api/boards';
 import { isApiError } from '@/api/client';
 import { useMilestones } from '@/api/milestones';
 import { useSettings } from '@/api/settings';
-import { useBoardTasks } from '@/api/tasks';
+import { prefetchDrawer, selectBoardTasks, useBoardPageTasks } from '@/api/tasks';
 import { BoardColumns } from '@/components/board/BoardColumns';
 import {
-  BoardContext,
+  BoardProvider,
+  type BoardControls,
   boardModeFrom,
   boardModePath,
   type BoardContextValue,
@@ -65,7 +67,7 @@ function sortLane(lane: BoardLane, list: TaskView[]): TaskView[] {
   return list.sort((a, b) => a.position - b.position || a.number - b.number);
 }
 
-const EMPTY: TaskView[] = [];
+const EMPTY = selectBoardTasks([]);
 const NO_MILESTONES: MilestoneView[] = [];
 
 export function BoardPage() {
@@ -84,9 +86,11 @@ export function BoardPage() {
   const tab = tabParam && DRAWER_TABS.has(tabParam) ? (tabParam as DrawerTab) : null;
   const navigate = useNavigate();
 
+  const qc = useQueryClient();
   const boardQ = useBoard(boardSlug);
-  const board = boardQ.data;
-  const tasksQ = useBoardTasks(board?.id);
+  const board = boardQ.data?.board;
+  const taskBoard = boardQ.data?.taskBoard;
+  const tasksQ = useBoardPageTasks(board?.id);
   const milestones = useMilestones(board?.id).data ?? NO_MILESTONES;
   const milestoneById = useMemo(() => new Map(milestones.map((m) => [m.id, m])), [milestones]);
   const settings = useSettings();
@@ -125,7 +129,8 @@ export function BoardPage() {
       return !v;
     });
 
-  const tasks = tasksQ.data ?? EMPTY;
+  const data = tasksQ.data ?? EMPTY;
+  const { tasks } = data;
   const activeTasks = useMemo(() => tasks.filter((t) => isActiveStage(t.stage)), [tasks]);
   const activeCount = activeTasks.length;
   const needsYou = useMemo(
@@ -164,16 +169,35 @@ export function BoardPage() {
   );
 
   const drawerTask = num !== null ? tasks.find((t) => t.number === num) : undefined;
+  const index = drawerTask ? order.indexOf(drawerTask) : -1;
+  const prev = index > 0 ? order[index - 1]?.number : undefined;
+  const next = index >= 0 ? order[index + 1]?.number : undefined;
 
   // The drawer opens over the current page, so on a plan it keeps the plan: /b/:slug/plans/:planId/t/:num.
   const basePath = board ? (planId ? planPath(board.slug, planId) : boardModePath(board.slug, mode)) : '';
+  // BrowserRouter's navigate function changes with the route. Opening a
+  // drawer should not replace the click handler on every card.
+  const navigateRef = useRef(navigate);
+  useLayoutEffect(() => { navigateRef.current = navigate; }, [navigate]);
   const openTask = useCallback(
-    (t: TaskView, nextTab?: DrawerTab) => {
+    (t: Pick<TaskView, 'number'>, nextTab?: DrawerTab, findingId?: string) => {
       if (!basePath) return;
-      navigate(`${basePath}/t/${t.number}${nextTab ? `?tab=${nextTab}` : ''}`);
+      if (boardId) prefetchDrawer(qc, boardId, t.number, nextTab);
+      const query = new URLSearchParams();
+      if (nextTab) query.set('tab', nextTab);
+      if (findingId) query.set('finding', findingId);
+      navigateRef.current(`${basePath}/t/${t.number}${query.size ? '?' + query : ''}`);
     },
-    [basePath, navigate],
+    [basePath, boardId, qc],
   );
+  const closeTask = useCallback(() => navigateRef.current(basePath), [basePath]);
+  const navigateTask = useCallback((number: number) => {
+    if (boardId) prefetchDrawer(qc, boardId, number, tab ?? undefined);
+    navigateRef.current(`${basePath}/t/${number}${tab ? `?tab=${tab}` : ''}`, { replace: true });
+  }, [basePath, boardId, qc, tab]);
+  const changeTab = useCallback((t: DrawerTab) => {
+    setSearchParams({ tab: t }, { replace: true });
+  }, [setSearchParams]);
 
   const globalActive = useMemo(() => {
     const others = (boards.data ?? []).filter((b) => b.id !== board?.id).reduce((s, b) => s + b.counts.active, 0);
@@ -192,12 +216,13 @@ export function BoardPage() {
   const designTask = designsFor ? tasks.find((t) => t.id === designsFor.taskId) : undefined;
 
   const pauseAll = settings.data?.pauseAll ?? false;
+  const controls = useMemo<BoardControls | null>(
+    () => taskBoard ? { board: taskBoard, pauseAll, milestones, openTask, openDesigns, openPlanComposer, run, runMany } : null,
+    [taskBoard, pauseAll, milestones, openTask, openDesigns, openPlanComposer, run, runMany],
+  );
   const ctx = useMemo<BoardContextValue | null>(
-    () =>
-      board
-        ? { board, tasks, activeTasks, activeCount, pauseAll, milestones, openTask, openDesigns, openPlanComposer, run, runMany }
-        : null,
-    [board, tasks, activeTasks, activeCount, pauseAll, milestones, openTask, openDesigns, openPlanComposer, run, runMany],
+    () => controls && board ? { ...controls, board, tasks, activeTasks, activeCount } : null,
+    [controls, board, tasks, activeTasks, activeCount],
   );
 
   useHotkeys(
@@ -226,7 +251,7 @@ export function BoardPage() {
     );
   }
 
-  if (!board || !ctx) {
+  if (!board || !ctx || !controls) {
     return (
       <div className="flex h-full flex-col">
         <AppHeader>
@@ -246,7 +271,7 @@ export function BoardPage() {
   }
 
   return (
-    <BoardContext.Provider value={ctx}>
+    <BoardProvider controls={controls} data={data} value={ctx}>
       <div className="flex h-full min-h-0 flex-col">
         <AppHeader>
           <BoardSwitcher board={board} mode={mode} />
@@ -313,16 +338,16 @@ export function BoardPage() {
       {num !== null && (
         <TaskDrawer
           key={`${board.id}:${num}`}
-          board={board}
+          board={controls.board}
           task={drawerTask}
           loading={tasksQ.isLoading}
           num={num}
-          tasks={tasks}
-          order={order}
+          prev={prev}
+          next={next}
           tab={tab}
-          onTabChange={(t) => setSearchParams({ tab: t }, { replace: true })}
-          onClose={() => navigate(basePath)}
-          onNavigate={(t) => navigate(`${basePath}/t/${t.number}${tab ? `?tab=${tab}` : ''}`, { replace: true })}
+          onTabChange={changeTab}
+          onClose={closeTask}
+          onNavigate={navigateTask}
           run={run}
         />
       )}
@@ -347,6 +372,6 @@ export function BoardPage() {
         onPlan={openPlanComposer}
         onEditBrief={() => setSettingsOpen(true)}
       />
-    </BoardContext.Provider>
+    </BoardProvider>
   );
 }

@@ -5,6 +5,7 @@ import type { ThreadDetail } from '../t3/T3Client.ts';
 import { newId } from '../util.ts';
 import { addEvent, AppError, emitTask, type DbOrTx, type EngineContext } from './context.ts';
 import { extractResultBlock } from './results.ts';
+import { linkPrefix, needsValidation } from './findingContext.ts';
 
 type Target = InstructionUpdate['target'];
 
@@ -49,8 +50,11 @@ export function queueInstructionUpdate(tx: DbOrTx, task: TaskRow, target: Target
   // A task change during review goes back to the executor. Subsequent reviewer notes are
   // already on the card for the next review. Never forward them to the executor.
   if (target === 'review' && updates.at(-1)?.target === 'task') return;
+  const links = linkPrefix(tx, task, target, run.kind === 'validate');
   const update: InstructionUpdate = {
-    id: newId(), target, text: instructionPrefix(task, target, true).trimEnd(),
+    ...(target === 'task' && needsValidation(tx, task) && { readOnly: true }),
+    id: newId(), target, text: (links || 'Disregard earlier task links. There are no current linked requirements.\n\n') +
+      instructionPrefix(task, target, true).trimEnd(),
     state: run.threadRole === target ? 'pending' : 'deferred',
   };
   tx.update(runs).set({ instructionUpdates: [...updates, update] }).where(eq(runs.id, run.id)).run();
@@ -65,6 +69,7 @@ export function queueInstructionUpdate(tx: DbOrTx, task: TaskRow, target: Target
 export function steerMessage(update: InstructionUpdate): string {
   const request = update.target === 'review'
     ? 'Reassess the change under these conditions before giving your verdict. Do not edit the checkout.'
+    : update.readOnly ? 'Stay read-only. Stop editing and check the updated evidence. A separate implementation turn must be authorized before making changes.'
     : 'Adjust the work in progress to these conditions. Check your changes before finishing.';
   return [
     update.text, request,

@@ -450,6 +450,7 @@ export function acceptPlan(ctx: EngineContext, planId: string, keys?: string[]):
         reviewRound: 0,
         reviewScore: null,
         reviewScoreReason: null,
+        findingCheck: null,
         skipAiReview: false,
         agentSettings: null,
         runNext: false,

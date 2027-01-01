@@ -15,6 +15,9 @@ export type Stage = (typeof STAGES)[number];
 export const HUMAN_REVIEW_REASONS = [
   'ai_passed',
   'ai_unresolved',
+  'deferred_blockers',
+  'already_resolved',
+  'relevance_unclear',
   'instructions_changed',
   'review_failed',
   'ai_review_skipped',
@@ -56,6 +59,7 @@ export const RUN_KINDS = [
   /** Before planning: the planner drafts a spec with the user and asks its questions. */
   'spec',
   'plan',
+  'validate',
   'implement',
   'fix',
   'changes',
@@ -76,10 +80,11 @@ export const RUN_KINDS = [
   'security',
   /** Reading the board's context files into its knowledge graph (Context view). */
   'knowledge',
+  'findings',
 ] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
-/** Run kinds that execute on the task thread (everything but spec, plan, review, insight, ideas, import, security and knowledge). */
-export type TaskRunKind = Exclude<RunKind, 'spec' | 'plan' | 'review' | 'insight' | 'ideas' | 'import' | 'security' | 'knowledge'>;
+/** Run kinds that execute on the task thread. */
+export type TaskRunKind = Exclude<RunKind, 'spec' | 'plan' | 'review' | 'insight' | 'ideas' | 'import' | 'security' | 'knowledge' | 'findings'>;
 
 export const RUN_STATUSES = [
   'starting',
@@ -94,7 +99,7 @@ export const RUN_STATUSES = [
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export const OPEN_RUN_STATUSES: readonly RunStatus[] = ['starting', 'active', 'waiting'];
 
-export type ThreadRole = 'task' | 'review' | 'plan' | 'insight' | 'ideas' | 'import' | 'security' | 'knowledge';
+export type ThreadRole = 'task' | 'review' | 'plan' | 'insight' | 'ideas' | 'import' | 'security' | 'knowledge' | 'findings';
 
 /**
  * Learning about a project from its T3 history: `gathering` while T3 Orchestra collects the threads,
@@ -192,7 +197,7 @@ export const PLAN_STATUSES = [
 ] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
 
-export const FINDING_STATUSES = ['open', 'addressed', 'dismissed'] as const;
+export const FINDING_STATUSES = ['open', 'deferred', 'addressed', 'dismissed'] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 
 /** T3 thread statuses (spec §4.4). */
@@ -228,6 +233,7 @@ export const TASK_ACTIONS = [
   'move-to-backlog',
   'resume',
   'retry-fresh',
+  'recheck-on-base',
   'request-changes',
   'send-message',
   'rerun-review',
@@ -237,6 +243,7 @@ export const TASK_ACTIONS = [
   'mark-done',
   'discard',
   'dismiss-finding',
+  'restore-finding',
   'choose-design',
 ] as const;
 export type TaskAction = (typeof TASK_ACTIONS)[number];

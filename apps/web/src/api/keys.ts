@@ -25,7 +25,12 @@ export const keys = {
   tasks: (boardId: string) => ['tasks', boardId] as const,
   tasksPrefix: ['tasks'] as const,
   task: (taskId: string) => ['task', taskId] as const,
-  diff: (taskId: string, view: 'stat' | 'full') => ['diff', taskId, view] as const,
+  links: (taskId: string) => ['task', taskId, 'links'] as const,
+  activity: (taskId: string) => ['task', taskId, 'activity'] as const,
+  history: (taskId: string) => ['task', taskId, 'finding-history'] as const,
+  diff: (taskId: string) => ['diff', taskId, 'stat'] as const,
+  patch: (taskId: string, baseSha: string, head: string, path: string | null) =>
+    ['diff', taskId, 'patch', baseSha, head, path] as const,
   diffPrefix: (taskId: string) => ['diff', taskId] as const,
   plans: (boardId: string) => ['plans', boardId] as const,
   plan: (planId: string) => ['plan', planId] as const,

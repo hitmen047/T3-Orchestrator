@@ -26,6 +26,7 @@ interface Props {
   placeholder?: string;
   size?: 'default' | 'sm';
   emptyText?: string;
+  single?: boolean;
 }
 
 /** Chips for the selected dependencies plus a searchable popover to add/remove them. */
@@ -38,6 +39,7 @@ export function DepsPicker({
   placeholder = 'Add dependency',
   size = 'default',
   emptyText = 'No other tasks',
+  single = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
@@ -52,7 +54,10 @@ export function DepsPicker({
     );
   }, [options, q]);
 
-  const toggle = (v: string) => onChange(selected.has(v) ? value.filter((x) => x !== v) : [...value, v]);
+  const toggle = (v: string) => {
+    onChange(selected.has(v) ? value.filter((x) => x !== v) : single ? [v] : [...value, v]);
+    if (single) setOpen(false);
+  };
 
   return (
     <div className="flex flex-wrap items-center gap-1">
@@ -92,7 +97,7 @@ export function DepsPicker({
           }}
         >
           <PopoverTrigger asChild>
-            <Button variant="ghost" size={size === 'sm' ? 'xs' : 'sm'} className="text-muted-foreground">
+            <Button variant="ghost" size={size === 'sm' ? 'xs' : 'sm'} className="text-muted-foreground" aria-label={placeholder}>
               <Plus />
               {value.length === 0 ? placeholder : ''}
             </Button>

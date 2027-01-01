@@ -1,5 +1,6 @@
 // SQLite schema (spec §10). Timestamps are ISO-8601 UTC strings.
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
 import type {
   AcceptInto,
   AgentField,
@@ -14,6 +15,10 @@ import type {
   DesignRoundStatus,
   DiffStat,
   FindingStatus,
+  FindingCheck,
+  FindingsAssistantSettings,
+  OriginSnapshot,
+  TaskLinkKind,
   IdeaBatchStatus,
   IdeaDifficulty,
   IdeaImpact,
@@ -107,6 +112,7 @@ export const boards = sqliteTable('boards', {
   defaultModel: text('default_model'),
   plannerModel: text('planner_model'),
   reviewerModel: text('reviewer_model'),
+  findingsAssistant: text('findings_assistant', { mode: 'json' }).$type<FindingsAssistantSettings>(),
   agentSettings: text('orchestra_agent_settings', { mode: 'json' }).$type<AgentSettings>(),
   /** Tasks the AI reviewer passes with a review score below this are approved without you; null = off. */
   autoApproveBelow: integer('auto_approve_below'),
@@ -259,6 +265,7 @@ export const tasks = sqliteTable(
     /** The latest AI review's 1-10 score for how much the task needs a human look (null = none yet). */
     reviewScore: integer('review_score'),
     reviewScoreReason: text('review_score_reason'),
+    findingCheck: text('finding_check', { mode: 'json' }).$type<FindingCheck>(),
     skipAiReview: bool('skip_ai_review').notNull().default(false),
     /** "Run next": auto-run starts this Ready task before every other one (at most one per board). */
     runNext: bool('run_next').notNull().default(false),
@@ -306,6 +313,8 @@ export const runs = sqliteTable(
       .notNull()
       .references(() => boards.id),
     taskId: text('task_id'),
+    /** A draft analysis is independent of the source task's active run. */
+    findingId: text('finding_id').references(() => reviewFindings.id),
     planId: text('plan_id'),
     kind: text('kind').$type<RunKind>().notNull(),
     threadId: text('thread_id'),
@@ -332,7 +341,8 @@ export const runs = sqliteTable(
     startedAt: text('started_at').notNull(),
     finishedAt: text('finished_at'),
   },
-  (t) => [index('runs_status').on(t.status), index('runs_thread').on(t.threadId)],
+  (t) => [index('runs_status').on(t.status), index('runs_thread').on(t.threadId),
+    index('runs_finding').on(t.findingId).where(sql`${t.findingId} is not null`)],
 );
 
 /** Insights chats: questions about the board's project, answered by a read-only agent in one T3 thread each. */
@@ -522,7 +532,28 @@ export const reviewFindings = sqliteTable('review_findings', {
   detail: text('detail').notNull().default(''),
   suggestion: text('suggestion'),
   status: text('status').$type<FindingStatus>().notNull().default('open'),
-});
+}, (t) => [index('review_findings_task_status').on(t.taskId, t.status)]);
+
+/** Provenance is independent from scheduling. A retired transfer still explains an old card. */
+export const taskLinks = sqliteTable('task_links', {
+  id: text('id').primaryKey(),
+  boardId: text('board_id').notNull().references(() => boards.id),
+  sourceTaskId: text('source_task_id').notNull().references(() => tasks.id),
+  targetTaskId: text('target_task_id').notNull().references(() => tasks.id),
+  sourceFindingId: text('source_finding_id').references(() => reviewFindings.id),
+  kind: text('kind').$type<TaskLinkKind>().notNull(),
+  note: text('note').notNull().default(''),
+  snapshot: text('snapshot', { mode: 'json' }).$type<OriginSnapshot>().notNull(),
+  createdAt: text('created_at').notNull(),
+  retiredAt: text('retired_at'),
+}, (t) => [
+  index('task_links_source').on(t.sourceTaskId),
+  index('task_links_target').on(t.targetTaskId),
+  uniqueIndex('task_links_transfer').on(t.sourceFindingId).where(sql`${t.retiredAt} is null`),
+  uniqueIndex('task_links_context').on(t.sourceTaskId, t.targetTaskId, t.kind)
+    .where(sql`${t.sourceFindingId} is null and ${t.retiredAt} is null`),
+]);
+export type TaskLinkRow = typeof taskLinks.$inferSelect;
 
 /**
  * Rounds of HTML design options an implementer made for the user to pick from before building.

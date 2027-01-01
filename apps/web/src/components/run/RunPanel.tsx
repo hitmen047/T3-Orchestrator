@@ -2,7 +2,7 @@
 import {
   isLiveRunStatus,
   recipeParts,
-  type BoardView,
+  type TaskBoardView,
   type ProjectKind,
   type ProjectRunView,
   type RunConfig,
@@ -119,7 +119,7 @@ function commandSummary(recipe: RunRecipe): ReactNode {
 
 interface Props {
   target: RunTarget;
-  board: BoardView;
+  board: TaskBoardView;
   /** Shown in the heading: the board name, or "#12" for a task worktree. */
   title: string;
   run: ProjectRunView | null;
@@ -215,7 +215,7 @@ function LiveRun({ target, board, run, onView, onClose }: Props & { run: Project
 }
 
 /** The error, and "Fix with AI": a new task for a board run, or the error back to the task's own agent. */
-function Failure({ run, board, onClose }: { run: ProjectRunView; board: BoardView; onClose: () => void }) {
+function Failure({ run, board, onClose }: { run: ProjectRunView; board: TaskBoardView; onClose: () => void }) {
   const fix = useFixRun();
   const tasks = useBoardTasks(board.id).data ?? [];
   const navigate = useNavigate();

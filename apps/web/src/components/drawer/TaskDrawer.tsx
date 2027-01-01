@@ -1,4 +1,4 @@
-import type { BoardView, TaskView } from '@t3-orchestra/shared';
+import type { TaskBoardView, TaskView } from '@t3-orchestra/shared';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,9 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import { Dialog as D } from 'radix-ui';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { usePatchTask, useTaskDetail } from '@/api/tasks';
-import { useBoardContext, type DrawerTab } from '@/components/board/BoardContext';
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { defaultTaskTab, usePatchTask, useTaskDetail, useTaskLinks } from '@/api/tasks';
+import { useBoardControls, type DrawerTab } from '@/components/board/BoardContext';
 import { currentThreadLink } from '@/components/tasks/TaskCard';
 import { openFindingsText } from '@/components/tasks/StatusLine';
 import type { useTaskActions } from '@/components/tasks/useTaskActions';
@@ -40,29 +40,26 @@ import { InstructionActions, InstructionStatus } from './TaskInstructions';
 type Run = ReturnType<typeof useTaskActions>['run'];
 
 interface Props {
-  board: BoardView;
+  board: TaskBoardView;
   task: TaskView | undefined;
   loading: boolean;
   num: number;
-  tasks: TaskView[];
-  /** Visible board order, for [ and ]. */
-  order: TaskView[];
+  /** Adjacent task numbers in visible board order, for [ and ]. */
+  prev?: number;
+  next?: number;
   tab: DrawerTab | null;
   onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
-  onNavigate: (task: TaskView) => void;
+  onNavigate: (number: number) => void;
   run: Run;
 }
 
-export function TaskDrawer(props: Props) {
-  const { task, order } = props;
+export const TaskDrawer = memo(function TaskDrawer(props: Props) {
+  const { task, prev, next } = props;
   const edits = useAgentOverrides(task);
-  const onNavigate = (to: TaskView) => void edits.leave(() => props.onNavigate(to));
+  const onNavigate = (to: number) => void edits.leave(() => props.onNavigate(to));
   const onClose = () => void edits.leave(props.onClose);
   const contentRef = useRef<HTMLDivElement>(null);
-  const index = task ? order.findIndex((t) => t.id === task.id) : -1;
-  const prev = index > 0 ? order[index - 1] : undefined;
-  const next = index >= 0 && index < order.length - 1 ? order[index + 1] : undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
@@ -79,6 +76,7 @@ export function TaskDrawer(props: Props) {
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         ref={contentRef}
+        shortSlide
         tabIndex={-1}
         data-hotkeys-allowed=""
         aria-describedby={undefined}
@@ -94,11 +92,11 @@ export function TaskDrawer(props: Props) {
         onOpenAutoFocus={(e) => {
           // Focus the sheet (so [ ] and Esc work) rather than the first field.
           e.preventDefault();
-          contentRef.current?.focus();
+          contentRef.current?.focus({ preventScroll: true });
         }}
       >
         {task ? (
-          <DrawerBody {...props} task={task} prev={prev} next={next} edits={edits} onNavigate={onNavigate} onClose={onClose} />
+          <DrawerBody {...props} task={task} edits={edits} onNavigate={onNavigate} onClose={onClose} />
         ) : (
           <div className="flex flex-col gap-3 p-5">
             <D.Title className="sr-only">Task #{props.num}</D.Title>
@@ -109,9 +107,9 @@ export function TaskDrawer(props: Props) {
             </div>
             {props.loading ? (
               <>
-                <Skeleton className="h-6 w-2/3" />
-                <Skeleton className="h-4 w-1/3" />
-                <Skeleton className="mt-4 h-40" />
+                <Skeleton variant="static" className="h-6 w-2/3" />
+                <Skeleton variant="static" className="h-4 w-1/3" />
+                <Skeleton variant="static" className="mt-4 h-40" />
               </>
             ) : (
               <p className="text-[13px] text-muted-foreground">Task #{props.num} isn't on this board.</p>
@@ -121,7 +119,7 @@ export function TaskDrawer(props: Props) {
       </SheetContent>
     </Dialog>
   );
-}
+});
 
 function InlineTitle({ task, editable }: { task: TaskView; editable: boolean }) {
   const patch = usePatchTask();
@@ -166,7 +164,6 @@ function InlineTitle({ task, editable }: { task: TaskView; editable: boolean }) 
 function DrawerBody({
   task,
   board,
-  tasks,
   tab,
   onTabChange,
   onClose,
@@ -175,23 +172,21 @@ function DrawerBody({
   edits,
   prev,
   next,
-}: Props & { task: TaskView; edits: AgentEdits; prev?: TaskView; next?: TaskView }) {
-  const { openDesigns } = useBoardContext();
+}: Props & { task: TaskView; edits: AgentEdits }) {
+  const { openDesigns } = useBoardControls();
   const detail = useTaskDetail(task.id);
-  const merged = detail.data ? { ...detail.data, ...task } : null;
+  const links = useTaskLinks(task.id);
+  // Review can display results and findings even while links load. Keep
+  // the editable context picker unavailable until its snapshot arrives.
+  const merged = useMemo(() => detail.data
+    ? { ...detail.data, ...task, links: links.data ?? [] }
+    : null, [detail.data, links.data, task]);
   const lane = laneFor(task);
   const style = LANE_STYLE[lane];
   const editable = task.stage === 'backlog' || task.stage === 'ready';
   const link = currentThreadLink(task);
   const reason = reasonLabel(task.stageReason);
-  const defaultTab: DrawerTab = task.stage === 'human_review' || task.stage === 'done' ? 'review' : 'overview';
-  const activeTab = tab ?? (edits.locked ? 'overview' : defaultTab);
-  const scrollRef = useRef<HTMLDivElement>(null);
-
-  // Reset scroll when switching tasks.
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0 });
-  }, [task.id]);
+  const activeTab = tab ?? (edits.locked ? 'overview' : defaultTaskTab(task));
 
   const showComposer = task.threadId && (task.stage === 'human_review' || task.stage === 'failed');
   const failedMsg = task.stage === 'failed' ? task.lastMessage : null;
@@ -246,7 +241,7 @@ function DrawerBody({
                   ? 'border-destructive/35 text-destructive'
                   : task.stageReason === 'ai_passed'
                     ? 'border-success/35 text-success'
-                    : task.stageReason === 'ai_unresolved' || task.stageReason === 'review_failed' || task.stageReason === 'instructions_changed'
+                    : ['ai_unresolved', 'review_failed', 'instructions_changed', 'deferred_blockers', 'relevance_unclear'].includes(task.stageReason ?? '')
                       ? 'border-warning/35 text-warning'
                       : 'border-border text-muted-foreground',
               )}
@@ -376,16 +371,26 @@ function DrawerBody({
         </div>
       </header>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 scrollbar-thin">
+      {/* A new tab starts at the top without forcing layout or overriding a focused finding. */}
+      <div key={`${task.id}:${activeTab}`} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 scrollbar-thin">
+        {(detail.isError || links.isError) && (
+          <div className="mb-3 flex items-center gap-2 text-xs text-destructive" role="alert">
+            Some task details could not be loaded.
+            <Button variant="secondary" size="xs" onClick={() => {
+              if (detail.isError) void detail.refetch();
+              if (links.isError) void links.refetch();
+            }}>Retry</Button>
+          </div>
+        )}
         <TabsContent value="overview">
-          <OverviewTab key={task.id} task={merged ?? task} board={board} tasks={tasks} edits={edits} />
+          <OverviewTab key={task.id} task={merged ?? task} links={links.data} board={board} edits={edits} />
         </TabsContent>
         <TabsContent value="activity">
-          <ActivityTab task={merged} />
+          <ActivityTab key={task.id} taskId={task.id} activitySinceReview={task.activitySinceReview} />
         </TabsContent>
         <TabsContent value="review">
           <fieldset className="min-w-0" disabled={edits.locked}>
-            <ReviewTab key={task.id} task={task} detail={merged} board={board} run={run} />
+            <ReviewTab key={task.id} task={task} detail={merged} refreshing={detail.isFetching} board={board} run={run} />
           </fieldset>
         </TabsContent>
       </div>

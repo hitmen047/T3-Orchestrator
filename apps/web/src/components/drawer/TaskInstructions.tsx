@@ -1,4 +1,4 @@
-import { MAX_INSTRUCTIONS_LENGTH, type BoardView, type InstructionUpdate, type PatchTaskBody, type TaskView } from '@t3-orchestra/shared';
+import { MAX_INSTRUCTIONS_LENGTH, type TaskBoardView, type InstructionUpdate, type PatchTaskBody, type TaskView } from '@t3-orchestra/shared';
 import { Info, Pencil, Sparkles } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
@@ -14,7 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { sameArray, splitLines } from '@/lib/utils';
 
 type Target = InstructionUpdate['target'];
-type Props = { task: TaskView; board: BoardView };
+type Props = { task: TaskView; board: TaskBoardView };
 type Run = ReturnType<typeof useTaskActions>['run'];
 
 function lockedReason(task: TaskView, target: Target) {

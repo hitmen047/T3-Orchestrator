@@ -33,7 +33,12 @@ describe('settling the T3 threads of done tasks', () => {
     expect(threads).toHaveLength(2);
     expect(settleCalls()).toEqual([]); // not before Done
 
+    const refreshed: string[] = [];
+    h.ctx.bus.subscribe((m) => {
+      if (m.event === 'task' && m.data.refresh === 'activity') refreshed.push(m.data.id);
+    });
     await h.tick();
+    expect(refreshed).toContain(t.id);
     expect(settleCalls()).toEqual([threads]);
     for (const id of threads) expect(h.fake.get(id).detail.settled).toBe(true);
     expect(settledEvents(t.id).map((e) => JSON.parse(e.payload))).toEqual([{ threads: 2 }]);
